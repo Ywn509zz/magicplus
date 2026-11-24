@@ -426,6 +426,12 @@ pub(crate) struct Inner {
     /// Compte de cet appareil (clés du coffre) et appareils du compte.
     pub account: Mutex<Option<crate::account::AccountKeys>>,
     pub account_devices: Mutex<Vec<crate::account::AccountDevice>>,
+    /// Pièces jointes par le relais : un dépôt à la fois, fichiers déjà déposés,
+    /// téléchargements à faire et en cours.
+    pub blob_upload: Mutex<()>,
+    pub relay_blobs: Mutex<crate::relay_media::RelayBlobs>,
+    pub blob_downloads: Mutex<Vec<crate::relay_media::BlobDownload>>,
+    pub blob_fetching: Mutex<std::collections::HashSet<String>>,
     /// Amis entre comptes et demandes en cours.
     pub account_friends: Mutex<crate::account_friends::AccountFriendStore>,
     /// Notifications pas encore affichées par l'interface.
@@ -528,6 +534,10 @@ impl Engine {
                 account: Mutex::new(account),
                 account_devices: Mutex::default(),
                 account_friends: Mutex::new(account_friends),
+                blob_upload: Mutex::new(()),
+                relay_blobs: Mutex::default(),
+                blob_downloads: Mutex::default(),
+                blob_fetching: Mutex::default(),
                 bluetooth_status: Mutex::default(),
                 test_cut_done: AtomicBool::new(false),
                 chat: Mutex::new(chat),
@@ -1547,6 +1557,14 @@ impl Inner {
             }
             Message::ChatRead { conversation, lamport } => {
                 self.receive_chat_read(sender, &conversation, lamport)?;
+                Ok(Reply::None)
+            }
+            Message::ChatBlob { conversation, attachment, file_name, blob, key, size, digest } => {
+                self.receive_chat_blob(sender, conversation, attachment, file_name, blob, key, size, digest)?;
+                Ok(Reply::None)
+            }
+            Message::AccountFriendShare { username, sign_key, devices } => {
+                self.receive_account_share(sender, &username, &sign_key, &devices)?;
                 Ok(Reply::None)
             }
             Message::AccountFriendRequest { .. } | Message::AccountFriendAnswer { .. } => {

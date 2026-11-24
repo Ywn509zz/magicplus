@@ -18,6 +18,7 @@ pub mod markdown;
 mod link;
 mod net;
 mod relay;
+mod relay_media;
 pub mod presence;
 pub mod profile;
 pub mod protocol;

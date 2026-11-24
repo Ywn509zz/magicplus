@@ -168,6 +168,11 @@ fn accounts_become_friends_by_username_and_chat_on_all_devices() {
         lea_pc.account_friends().iter().any(|f| f.username == "max" && f.state == "friend")
     });
 
+    // L'amitié est partagée avec l'autre appareil de Léa.
+    wait_for("le Mac de Léa a Max en ami", Duration::from_secs(20), || {
+        lea_mac.account_friends().iter().any(|f| f.username == "max" && f.state == "friend")
+    });
+
     // Conversation : tous les appareils de Max et ceux de Léa.
     let conversation = lea_pc.open_account_chat("max").unwrap();
     assert_eq!(lea_pc.open_account_chat("max").unwrap(), conversation, "la même conversation à chaque fois");
@@ -180,6 +185,48 @@ fn accounts_become_friends_by_username_and_chat_on_all_devices() {
     });
     max.send_chat(&conversation, "Salut Léa !", None, &[]).unwrap();
     wait_for("Léa reçoit la réponse", Duration::from_secs(40), || lea_pc.messages(&conversation, 50).iter().any(|m| m.text == "Salut Léa !"));
+
+    for engine in [lea_pc, lea_mac, max] {
+        engine.shutdown();
+    }
+}
+
+#[test]
+fn attachments_go_through_the_relay_encrypted() {
+    let relay = magicplus_relais::spawn_local(&temp_dir("serveur-medias")).unwrap();
+    let lea_pc = device_with_relay("PC de Léa (médias)", relay);
+    let lea_mac = device_with_relay("Mac de Léa (médias)", relay);
+    let max = device_with_relay("PC de Max (médias)", relay);
+    lea_pc.create_account("lea", "motdepasse-lea").unwrap();
+    lea_mac.login_account("lea", "motdepasse-lea").unwrap();
+    max.create_account("max", "motdepasse-max").unwrap();
+    for engine in [&lea_pc, &lea_mac, &max] {
+        wait_for("connecté au relais", Duration::from_secs(15), || engine.relay_status().1);
+    }
+    lea_pc.trust_my_account_devices().unwrap();
+    lea_pc.add_account_friend("max").unwrap();
+    wait_for("demande reçue", Duration::from_secs(20), || max.account_friends().iter().any(|f| f.state == "received"));
+    max.answer_account_friend("lea", true).unwrap();
+    wait_for("amis", Duration::from_secs(20), || lea_pc.account_friends().iter().any(|f| f.state == "friend"));
+    let conversation = lea_pc.open_account_chat("max").unwrap();
+
+    // 9 Mo : plusieurs morceaux chiffrés et deux parties chez le relais.
+    let photo = temp_dir("fichiers").join("vacances.bin");
+    let content: Vec<u8> = (0..9 * 1024 * 1024_u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    std::fs::write(&photo, &content).unwrap();
+    lea_pc.send_chat(&conversation, "Les photos du week-end", None, &[photo]).unwrap();
+
+    let received = |engine: &Engine| {
+        engine
+            .messages(&conversation, 50)
+            .iter()
+            .find(|m| m.text == "Les photos du week-end")
+            .and_then(|m| m.attachments.first().and_then(|a| a.path.clone()))
+    };
+    wait_for("Max reçoit le fichier par le relais", Duration::from_secs(90), || received(&max).is_some());
+    assert_eq!(std::fs::read(received(&max).unwrap()).unwrap(), content);
+    wait_for("le Mac de Léa le reçoit aussi", Duration::from_secs(90), || received(&lea_mac).is_some());
+    assert_eq!(std::fs::read(received(&lea_mac).unwrap()).unwrap(), content);
 
     for engine in [lea_pc, lea_mac, max] {
         engine.shutdown();

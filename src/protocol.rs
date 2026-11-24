@@ -107,9 +107,26 @@ pub enum Message {
         conversation: String,
         lamport: u64,
     },
+    /// Pièce jointe déposée au relais, chiffrée : de quoi la télécharger et la déchiffrer.
+    ChatBlob {
+        conversation: String,
+        attachment: String,
+        file_name: String,
+        blob: String,
+        /// Clé du fichier (base64), taille et SHA-256 (base64) du fichier clair.
+        key: String,
+        size: u64,
+        digest: String,
+    },
     /// Demande d'ami entre comptes (par le relais) : notre compte et la liste signée de ses
     /// appareils, dont celui qui envoie.
     AccountFriendRequest {
+        username: String,
+        sign_key: String,
+        devices: crate::account::SignedDevices,
+    },
+    /// Entre appareils d'un même compte : nouvel ami (pour qu'ils l'aient tous).
+    AccountFriendShare {
         username: String,
         sign_key: String,
         devices: crate::account::SignedDevices,

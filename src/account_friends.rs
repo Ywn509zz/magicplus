@@ -107,7 +107,12 @@ impl Inner {
         self.relay_send(items)
     }
 
-    fn become_friends(&self, friend: AccountFriend) {
+    fn become_friends(&self, friend: AccountFriend, share: bool) {
+        if share {
+            if let Err(error) = self.share_with_my_devices(&friend) {
+                eprintln!("[comptes] ami « {} » pas encore partagé avec vos autres appareils : {error}", friend.username);
+            }
+        }
         self.trust_account_devices(&friend.username, &friend.devices);
         let mut store = lock(&self.account_friends);
         store.outgoing.retain(|u| u != &friend.username);
@@ -120,6 +125,43 @@ impl Inner {
             None => store.friends.push(friend),
         }
         self.save_account_friends(&store);
+    }
+
+    /// Envoie le nouvel ami aux autres appareils de notre compte (liste actuelle de l'annuaire).
+    fn share_with_my_devices(&self, friend: &AccountFriend) -> Result<()> {
+        let mine = lock(&self.account).as_ref().map(|k| k.username.clone()).ok_or_else(|| anyhow!("pas de compte"))?;
+        let me = self.identity.read().unwrap_or_else(|p| p.into_inner()).id.clone();
+        let found = self.lookup_account(&mine)?;
+        let siblings: Vec<AccountDevice> = found.devices.into_iter().filter(|d| d.id != me).collect();
+        if siblings.is_empty() {
+            return Ok(());
+        }
+        let theirs = self.lookup_account(&friend.username)?;
+        self.send_to_account(
+            &siblings,
+            Message::AccountFriendShare { username: friend.username.clone(), sign_key: theirs.sign_key, devices: theirs.signed },
+        )
+    }
+
+    /// Nouvel ami annoncé par un autre appareil de notre compte : accepté seulement s'il vient
+    /// bien d'un appareil de notre liste signée, et si l'ami est vérifié comme une demande.
+    pub(crate) fn receive_account_share(&self, sender: &crate::chat::SenderInfo, username: &str, sign_key: &str, signed: &SignedDevices) -> Result<()> {
+        let mine = lock(&self.account).as_ref().map(|k| k.username.clone()).ok_or_else(|| anyhow!("pas de compte ici"))?;
+        let my_devices = self.lookup_account(&mine)?.devices;
+        if !my_devices.iter().any(|d| d.id == sender.id && d.public_key == sender.public_key) {
+            bail!("partage d'ami d'un appareil qui n'est pas de notre compte");
+        }
+        let list = verify_devices(signed, sign_key, username)?;
+        let pinned = lock(&self.account_friends).friends.iter().find(|f| f.username == username).map(|f| f.sign_key.clone());
+        if pinned.is_some_and(|pinned| pinned != sign_key) || self.lookup_account(username)?.sign_key != sign_key {
+            bail!("« {username} » ne correspond pas à l'annuaire : refusé");
+        }
+        *lock(&self.account_devices) = my_devices;
+        self.become_friends(
+            AccountFriend { username: username.to_string(), sign_key: sign_key.to_string(), devices: list.devices, version: list.version, conversation: None },
+            false,
+        );
+        Ok(())
     }
 
     /// Message de compte reçu par le relais d'un appareil encore inconnu (demande ou réponse).
@@ -159,7 +201,7 @@ impl Inner {
             // Demande : déjà amis ou demandes croisées → amis ; sinon en attente de réponse.
             None if already || asked => {
                 let devices = friend.devices.clone();
-                self.become_friends(friend);
+                self.become_friends(friend, true);
                 let (_, my_sign, my_signed) = self.my_account_card()?;
                 self.send_to_account(&devices, Message::AccountFriendAnswer { username: mine, sign_key: my_sign, devices: my_signed, accepted: true })?;
             }
@@ -171,7 +213,7 @@ impl Inner {
                 drop(store);
                 self.notify(Notice { title: "Demande d'ami".to_string(), body: format!("« {username} » veut devenir votre ami"), ..Notice::default() });
             }
-            Some(true) if asked || already => self.become_friends(friend),
+            Some(true) if asked || already => self.become_friends(friend, true),
             Some(false) if asked => {
                 let mut store = lock(&self.account_friends);
                 store.outgoing.retain(|u| u != &username);
@@ -179,7 +221,8 @@ impl Inner {
                 drop(store);
                 self.set_status(format!("« {username} » a refusé votre demande d'ami"));
             }
-            Some(_) => bail!("réponse à une demande que nous n'avons pas faite"),
+            // Réponse à une demande faite par un autre de nos appareils : il nous partagera l'ami.
+            Some(_) => {}
         }
         Ok(())
     }
@@ -227,7 +270,7 @@ impl Engine {
         let (mine, my_sign, my_signed) = self.inner.my_account_card()?;
         let devices = friend.devices.clone();
         if accept {
-            self.inner.become_friends(friend);
+            self.inner.become_friends(friend, true);
         } else {
             let mut store = lock(&self.inner.account_friends);
             store.incoming.retain(|f| f.username != username);

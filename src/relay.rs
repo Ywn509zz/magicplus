@@ -94,6 +94,32 @@ fn http(method: &str, url: &str, token: Option<&str>, body: Option<(&[u8], &str)
     Ok(Response { status, body: response_body })
 }
 
+/// Téléchargement direct dans `destination` (gros fichiers). Renvoie le code HTTP.
+fn download(url: &str, token: &str, destination: &std::path::Path) -> Result<u16> {
+    let mut command = Command::new("curl");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command
+        .args(["--silent", "--show-error", "--connect-timeout", "10", "--max-time", "3600"])
+        .args(["--proto", if local(url) { "=http,https" } else { "=https" }])
+        .args(["--user-agent", "MagicPlus-relais", "--header", &format!("Authorization: Bearer {token}")])
+        .arg("--output")
+        .arg(destination)
+        .args(["--write-out", "%{http_code}"])
+        .arg(url)
+        .stdin(Stdio::null())
+        .output()
+        .context("curl introuvable")?;
+    let status: u16 = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap_or(0);
+    if status == 0 {
+        bail!("relais injoignable : {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(status)
+}
+
 fn json_error(response: &Response) -> String {
     serde_json::from_slice::<serde_json::Value>(&response.body)
         .ok()
@@ -236,6 +262,20 @@ impl Inner {
         unreachable!()
     }
 
+    /// Télécharge `path` dans `destination` (session rouverte une fois si refusée).
+    pub(crate) fn relay_download(&self, url: &str, path: &str, destination: &std::path::Path) -> Result<u16> {
+        for attempt in 0..2 {
+            let token = self.relay_session(url)?;
+            let status = download(&format!("{url}{path}"), &token, destination)?;
+            if status == 401 && attempt == 0 {
+                lock(&self.relay).session = None;
+                continue;
+            }
+            return Ok(status);
+        }
+        unreachable!()
+    }
+
     /// Dépose des messages au relais, scellés pour chaque destinataire.
     pub(crate) fn relay_send(&self, items: Vec<Outgoing>) -> Result<()> {
         let url = self.relay_url().ok_or_else(|| anyhow!("pas de relais"))?;
@@ -362,6 +402,7 @@ pub(crate) fn spawn_relay_listener(inner: Arc<Inner>) {
                 Ok(_) => {
                     failures = 0;
                     inner.set_relay_status(true, String::new());
+                    crate::relay_media::run_blob_downloads(&inner, &url);
                 }
                 Err(error) => {
                     failures += 1;

@@ -435,8 +435,13 @@ impl ChatStore {
         self.bump();
     }
 
+    /// Membres d'une conversation (nous compris).
+    pub(crate) fn members_of(&self, conversation: &str) -> Vec<MemberInfo> {
+        self.conversations.get(conversation).map(|c| c.meta.members.clone()).unwrap_or_default()
+    }
+
     /// Le membre `id` de cette conversation, s'il existe.
-    fn member(&self, conversation: &str, id: &str) -> Option<MemberInfo> {
+    pub(crate) fn member(&self, conversation: &str, id: &str) -> Option<MemberInfo> {
         self.conversations.get(conversation)?.meta.members.iter().find(|m| m.id == id).cloned()
     }
 
