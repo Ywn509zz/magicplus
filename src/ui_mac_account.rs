@@ -23,7 +23,19 @@ impl Controller {
             ),
             None => "Pas de compte sur cet appareil : connectez-vous ou créez-en un.".to_string(),
         };
-        format!("{relay}\n{account}")
+        let friends = engine.account_friends();
+        let names = |state: &str| friends.iter().filter(|f| f.state == state).map(|f| f.username.clone()).collect::<Vec<_>>();
+        let mut lines = vec![relay, account];
+        if !names("friend").is_empty() {
+            lines.push(format!("Amis : {}.", names("friend").join(", ")));
+        }
+        if !names("received").is_empty() {
+            lines.push(format!("Demandes d'ami à accepter : {}.", names("received").join(", ")));
+        }
+        if !names("sent").is_empty() {
+            lines.push(format!("Demandes envoyées : {}.", names("sent").join(", ")));
+        }
+        lines.join("\n")
     }
 
     /// Met la carte à jour si le texte a changé (appelé par le minuteur).
@@ -153,6 +165,50 @@ impl Controller {
         self.account_result(result);
     }
 
+    pub(super) fn account_add_friend(&self) {
+        let Some(values) = self.account_dialog("Ajouter un ami", "Le pseudo de son compte MagicPlus.", &[("Pseudo", false)]) else { return };
+        let result = self.engine().add_account_friend(&values[0]).map(|_| None);
+        self.account_result(result);
+    }
+
+    /// Demandes d'ami reçues : accepter ou refuser chacune.
+    pub(super) fn account_requests(&self) {
+        let received: Vec<String> = self.engine().account_friends().into_iter().filter(|f| f.state == "received").map(|f| f.username).collect();
+        if received.is_empty() {
+            self.account_message("Demandes d'ami", "Aucune demande en attente.");
+            return;
+        }
+        for username in received {
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(&ns(&format!("« {username} » veut devenir votre ami")));
+            alert.setInformativeText(&ns("Ses appareils seront associés aux vôtres pour discuter par Internet, chiffré de bout en bout."));
+            alert.addButtonWithTitle(&ns("Accepter"));
+            alert.addButtonWithTitle(&ns("Refuser"));
+            alert.addButtonWithTitle(&ns("Plus tard"));
+            let answer = alert.runModal();
+            let accept = if answer == NSAlertFirstButtonReturn {
+                true
+            } else if answer == NSAlertFirstButtonReturn + 1 {
+                false
+            } else {
+                continue;
+            };
+            let result = self.engine().answer_account_friend(&username, accept).map(|_| None);
+            self.account_result(result);
+        }
+    }
+
+    pub(super) fn account_chat(&self) {
+        let Some(values) = self.account_dialog("Discuter avec un ami", "Le pseudo de votre ami.", &[("Pseudo", false)]) else { return };
+        match self.engine().open_account_chat(&magicplus_core::account::normalize_username(&values[0])) {
+            Ok(conversation) => {
+                self.show_page(chat_page::CHAT_PAGE);
+                self.open_conversation(&conversation);
+            }
+            Err(error) => self.account_message("Discuter avec un ami", &error.to_string()),
+        }
+    }
+
     pub(super) fn account_logout(&self) {
         let result = self.engine().logout_account(false).map(|_| None);
         self.account_result(result);
@@ -184,4 +240,10 @@ pub(super) fn account_card(content: &NSStackView, controller: &Controller, mtm: 
         button("Déconnecter cet appareil", sel!(accountLogout:), controller, mtm),
     ];
     card.addArrangedSubview(&buttons_row(&second.iter().map(|b| &**b).collect::<Vec<_>>(), mtm));
+    let third = [
+        button("Ajouter un ami…", sel!(accountAddFriend:), controller, mtm),
+        button("Demandes d'ami…", sel!(accountRequests:), controller, mtm),
+        button("Discuter avec un ami…", sel!(accountChat:), controller, mtm),
+    ];
+    card.addArrangedSubview(&buttons_row(&third.iter().map(|b| &**b).collect::<Vec<_>>(), mtm));
 }

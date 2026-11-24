@@ -158,7 +158,7 @@ impl Inner {
     }
 
     /// Associe cet appareil avec la clé présentée dans le groupe.
-    fn befriend(&self, id: &str, name: &str, platform: &str, public_key: &str) {
+    pub(crate) fn befriend(&self, id: &str, name: &str, platform: &str, public_key: &str) {
         lock(&self.trusted).insert(
             id.to_string(),
             TrustedPeer { id: id.to_string(), name: name.to_string(), platform: platform.to_string(), public_key: public_key.to_string() },

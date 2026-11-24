@@ -342,6 +342,7 @@ impl Engine {
         list.version = opened.version + 1;
         self.account_call("PUT", &format!("/v1/accounts/{username}/devices"), Some(serde_json::to_value(sign_devices(&signing, &list)?)?))?;
         keys.devices_version = list.version;
+        self.inner.trust_account_devices(username, &list.devices);
         *lock(&self.inner.account_devices) = list.devices;
         self.save_account(&keys)?;
         Ok(keys)

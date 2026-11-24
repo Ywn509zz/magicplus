@@ -221,6 +221,12 @@ fn refresh_account(ui: &AppWindow, engine: &Engine) {
         }
         None => ui.set_account_logged(false),
     }
+    let friends: Vec<AccountFriendItem> = engine
+        .account_friends()
+        .into_iter()
+        .map(|f| AccountFriendItem { username: f.username.into(), devices: f.devices.join(", ").into(), state: f.state.into() })
+        .collect();
+    ui.set_account_friends(ModelRc::new(VecModel::from(friends)));
 }
 
 /// Opération du compte (réseau et Argon2 : hors du fil de l'interface). `Ok(Some(clé))` : clé de
@@ -743,6 +749,40 @@ pub fn run(engine: Engine) -> Result<(), Box<dyn std::error::Error>> {
         ui.on_account_logout(move || {
             let Some(ui) = weak.upgrade() else { return };
             account_action(&ui, &engine, |engine| engine.logout_account(false).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_add_friend(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let name = ui.get_account_friend_input().to_string();
+            ui.set_account_friend_input("".into());
+            account_action(&ui, &engine, move |engine| engine.add_account_friend(&name).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_answer_friend(move |name, accept| {
+            let Some(ui) = weak.upgrade() else { return };
+            let name = name.to_string();
+            account_action(&ui, &engine, move |engine| engine.answer_account_friend(&name, accept).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        let chat = chat.clone();
+        ui.on_account_chat(move |name| {
+            let Some(ui) = weak.upgrade() else { return };
+            match engine.open_account_chat(&name) {
+                Ok(conversation) => {
+                    ui.set_page(chat::CHAT_PAGE);
+                    chat.open_conversation(&conversation);
+                }
+                Err(error) => ui.set_account_error(error.to_string().into()),
+            }
         });
     }
     {

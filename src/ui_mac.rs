@@ -893,6 +893,21 @@ define_class!(
             self.engine().test_notice();
         }
 
+        #[unsafe(method(accountAddFriend:))]
+        fn account_add_friend_action(&self, _sender: &AnyObject) {
+            self.account_add_friend();
+        }
+
+        #[unsafe(method(accountRequests:))]
+        fn account_requests_action(&self, _sender: &AnyObject) {
+            self.account_requests();
+        }
+
+        #[unsafe(method(accountChat:))]
+        fn account_chat_action(&self, _sender: &AnyObject) {
+            self.account_chat();
+        }
+
         #[unsafe(method(accountLogin:))]
         fn account_login_action(&self, _sender: &AnyObject) {
             self.account_login();

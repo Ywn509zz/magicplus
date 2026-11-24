@@ -476,6 +476,14 @@ component ThemePicker inherits Rectangle {
     }
 }
 
+// Ami (compte) ou demande d'ami, pour la carte Compte.
+export struct AccountFriendItem {
+    username: string,
+    devices: string,
+    // « friend », « sent » ou « received ».
+    state: string,
+}
+
 export component AppWindow inherits Window {
     title: "MagicPlus";
     icon: @image-url("icons/shield.svg");
@@ -563,6 +571,12 @@ export component AppWindow inherits Window {
     callback account-new-recovery();
     callback account-logout();
     callback account-copy-recovery();
+    // Amis par pseudo.
+    in property <[AccountFriendItem]> account-friends;
+    in-out property <string> account-friend-input;
+    callback account-add-friend();
+    callback account-answer-friend(string, bool);
+    callback account-chat(string);
     in-out property <string> profile-bio;
     in-out property <string> profile-pronouns;
     // -1 : couleur automatique, sinon index dans `banner-colors`.
@@ -1455,6 +1469,73 @@ export component AppWindow inherits Window {
                                             enabled: !root.account-busy && root.account-new-pass != "";
                                             clicked => {
                                                 root.account-new-recovery();
+                                            }
+                                        }
+                                    }
+                                    // Amis par pseudo.
+                                    Text {
+                                        text: "Amis";
+                                        color: Theme.text;
+                                        font-weight: 600;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit {
+                                            text <=> root.account-friend-input;
+                                            placeholder-text: "Pseudo de l'ami";
+                                            horizontal-stretch: 1;
+                                            enabled: !root.account-busy;
+                                            accepted => {
+                                                root.account-add-friend();
+                                            }
+                                        }
+                                        Button {
+                                            text: "Ajouter";
+                                            enabled: !root.account-busy && root.account-friend-input != "";
+                                            clicked => {
+                                                root.account-add-friend();
+                                            }
+                                        }
+                                    }
+                                    if root.account-friends.length == 0: Text {
+                                        text: "Pas encore d'ami : ajoutez quelqu'un par son pseudo.";
+                                        color: Theme.subtle;
+                                        font-size: 12px;
+                                    }
+                                    for friend in root.account-friends: HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: friend.username;
+                                                color: Theme.text;
+                                                font-weight: 600;
+                                            }
+                                            Text {
+                                                text: friend.state == "received" ? "veut devenir votre ami" : friend.state == "sent" ? "demande envoyée, en attente" : friend.devices;
+                                                color: friend.state == "received" ? Theme.accent : Theme.subtle;
+                                                font-size: 12px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        if friend.state == "friend": Button {
+                                            text: "Discuter";
+                                            clicked => {
+                                                root.account-chat(friend.username);
+                                            }
+                                        }
+                                        if friend.state == "received": Button {
+                                            text: "Accepter";
+                                            primary: true;
+                                            clicked => {
+                                                root.account-answer-friend(friend.username, true);
+                                            }
+                                        }
+                                        if friend.state == "received": Button {
+                                            text: "Refuser";
+                                            clicked => {
+                                                root.account-answer-friend(friend.username, false);
                                             }
                                         }
                                     }

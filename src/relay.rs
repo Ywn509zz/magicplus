@@ -270,8 +270,24 @@ impl Inner {
 
     /// Traite un paquet relevé. Renvoie l'accusé à déposer en retour (événements de discussion).
     fn relay_receive(&self, incoming: &Incoming) -> Result<Option<Outgoing>> {
-        let sender = self.relay_sender(&incoming.from, &incoming.from_key).ok_or_else(|| anyhow!("expéditeur inconnu : {}", incoming.from))?;
         let sealed = B64.decode(&incoming.payload).context("paquet illisible")?;
+        let Some(sender) = self.relay_sender(&incoming.from, &incoming.from_key) else {
+            // Appareil inconnu : seulement une demande (ou réponse) d'ami entre comptes, scellée
+            // avec la clé annoncée (l'ouverture le prouve), vérifiée ensuite par le compte.
+            let plain = open(&self.secret, &crypto::public_from_b64(&incoming.from_key)?, &sealed)?;
+            let message = (plain.len() >= 4)
+                .then(|| u32::from_be_bytes([plain[0], plain[1], plain[2], plain[3]]) as usize)
+                .and_then(|len| plain.get(4..4 + len))
+                .and_then(|header| serde_json::from_slice::<Message>(header).ok())
+                .ok_or_else(|| anyhow!("paquet illisible"))?;
+            match message {
+                Message::AccountFriendRequest { .. } | Message::AccountFriendAnswer { .. } => {
+                    self.receive_account_message(&incoming.from, &incoming.from_key, message)?;
+                    return Ok(None);
+                }
+                _ => bail!("expéditeur inconnu : {}", incoming.from),
+            }
+        };
         let plain = open(&self.secret, &crypto::public_from_b64(&sender.public_key)?, &sealed)?;
         // La conversation des événements, pour l'accusé de réception.
         let conversation = (plain.len() >= 4)

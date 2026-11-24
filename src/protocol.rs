@@ -107,6 +107,20 @@ pub enum Message {
         conversation: String,
         lamport: u64,
     },
+    /// Demande d'ami entre comptes (par le relais) : notre compte et la liste signée de ses
+    /// appareils, dont celui qui envoie.
+    AccountFriendRequest {
+        username: String,
+        sign_key: String,
+        devices: crate::account::SignedDevices,
+    },
+    /// Réponse à une demande d'ami entre comptes.
+    AccountFriendAnswer {
+        username: String,
+        sign_key: String,
+        devices: crate::account::SignedDevices,
+        accepted: bool,
+    },
     /// Par le relais (pas de réponse directe possible) : nos événements ont été appliqués
     /// jusqu'à `applied` chez l'expéditeur de cet accusé.
     ChatAck {

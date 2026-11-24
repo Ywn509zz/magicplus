@@ -426,6 +426,8 @@ pub(crate) struct Inner {
     /// Compte de cet appareil (clés du coffre) et appareils du compte.
     pub account: Mutex<Option<crate::account::AccountKeys>>,
     pub account_devices: Mutex<Vec<crate::account::AccountDevice>>,
+    /// Amis entre comptes et demandes en cours.
+    pub account_friends: Mutex<crate::account_friends::AccountFriendStore>,
     /// Notifications pas encore affichées par l'interface.
     pub notices: Mutex<Vec<Notice>>,
     /// État de la liaison Bluetooth, pour la page Appareils (vide : pas de Bluetooth).
@@ -456,6 +458,7 @@ impl Engine {
     pub fn start(cfg: Config) -> Result<Engine> {
         let store = Store::new(cfg.data_dir.clone()).context("dossier de données inaccessible")?;
         let account: Option<crate::account::AccountKeys> = store.load("compte.json");
+        let account_friends: crate::account_friends::AccountFriendStore = store.load("amis-comptes.json").unwrap_or_default();
 
         let identity = match store.load::<StoredIdentity>("identity.json") {
             Some(identity) => identity,
@@ -524,6 +527,7 @@ impl Engine {
                 relay: Mutex::default(),
                 account: Mutex::new(account),
                 account_devices: Mutex::default(),
+                account_friends: Mutex::new(account_friends),
                 bluetooth_status: Mutex::default(),
                 test_cut_done: AtomicBool::new(false),
                 chat: Mutex::new(chat),
@@ -1543,6 +1547,10 @@ impl Inner {
             }
             Message::ChatRead { conversation, lamport } => {
                 self.receive_chat_read(sender, &conversation, lamport)?;
+                Ok(Reply::None)
+            }
+            Message::AccountFriendRequest { .. } | Message::AccountFriendAnswer { .. } => {
+                self.receive_account_message(&sender.id, &sender.public_key, message)?;
                 Ok(Reply::None)
             }
             Message::ChatAck { conversation, applied } => {

@@ -139,3 +139,49 @@ fn accounts_work_across_devices_with_password_and_recovery_key() {
         engine.shutdown();
     }
 }
+
+#[test]
+fn accounts_become_friends_by_username_and_chat_on_all_devices() {
+    let relay = magicplus_relais::spawn_local(&temp_dir("serveur-amis")).unwrap();
+    let lea_pc = device_with_relay("PC de Léa", relay);
+    let lea_mac = device_with_relay("Mac de Léa", relay);
+    let max = device_with_relay("PC de Max", relay);
+    lea_pc.create_account("lea", "motdepasse-lea").unwrap();
+    lea_mac.login_account("lea", "motdepasse-lea").unwrap();
+    max.create_account("max", "motdepasse-max").unwrap();
+    for engine in [&lea_pc, &lea_mac, &max] {
+        wait_for("connecté au relais", Duration::from_secs(15), || engine.relay_status().1);
+    }
+
+    // Les deux appareils de Léa se sont associés tout seuls (même compte).
+    lea_pc.trust_my_account_devices().unwrap();
+    assert!(lea_pc.snapshot().peers.iter().any(|p| p.name.contains("Mac de Léa") && p.trusted));
+
+    assert!(lea_pc.add_account_friend("personne").is_err(), "compte inconnu");
+    lea_pc.add_account_friend("Max").unwrap();
+    assert_eq!(lea_pc.account_friends()[0].state, "sent");
+    wait_for("Max reçoit la demande", Duration::from_secs(20), || {
+        max.account_friends().iter().any(|f| f.username == "lea" && f.state == "received")
+    });
+    max.answer_account_friend("lea", true).unwrap();
+    wait_for("Léa voit Max en ami", Duration::from_secs(20), || {
+        lea_pc.account_friends().iter().any(|f| f.username == "max" && f.state == "friend")
+    });
+
+    // Conversation : tous les appareils de Max et ceux de Léa.
+    let conversation = lea_pc.open_account_chat("max").unwrap();
+    assert_eq!(lea_pc.open_account_chat("max").unwrap(), conversation, "la même conversation à chaque fois");
+    lea_pc.send_chat(&conversation, "Coucou Max, c'est Léa 👋", None, &[]).unwrap();
+    wait_for("Max reçoit le message", Duration::from_secs(40), || {
+        max.messages(&conversation, 50).iter().any(|m| m.text == "Coucou Max, c'est Léa 👋")
+    });
+    wait_for("le Mac de Léa le reçoit aussi", Duration::from_secs(40), || {
+        lea_mac.messages(&conversation, 50).iter().any(|m| m.text == "Coucou Max, c'est Léa 👋")
+    });
+    max.send_chat(&conversation, "Salut Léa !", None, &[]).unwrap();
+    wait_for("Léa reçoit la réponse", Duration::from_secs(40), || lea_pc.messages(&conversation, 50).iter().any(|m| m.text == "Salut Léa !"));
+
+    for engine in [lea_pc, lea_mac, max] {
+        engine.shutdown();
+    }
+}
