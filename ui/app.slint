@@ -540,6 +540,29 @@ export component AppWindow inherits Window {
     in-out property <int> auto-idle-index: 2;
     callback notif-changed();
     callback notif-test();
+    // Compte MagicPlus (pseudo + mot de passe, par le relais).
+    in property <bool> account-logged;
+    in property <string> account-name;
+    in property <string> account-devices;
+    in property <string> account-relay;
+    in property <bool> account-available;
+    in property <bool> account-busy;
+    in-out property <string> account-error;
+    // Clé de secours à noter (affichée une fois, après création ou secours).
+    in-out property <string> account-recovery;
+    in-out property <string> account-user;
+    in-out property <string> account-pass;
+    in-out property <string> account-recovery-input;
+    in-out property <string> account-new-pass;
+    // 0 : se connecter / créer ; 1 : mot de passe oublié.
+    in-out property <int> account-mode;
+    callback account-create();
+    callback account-login();
+    callback account-recover();
+    callback account-change-password();
+    callback account-new-recovery();
+    callback account-logout();
+    callback account-copy-recovery();
     in-out property <string> profile-bio;
     in-out property <string> profile-pronouns;
     // -1 : couleur automatique, sinon index dans `banner-colors`.
@@ -1329,6 +1352,237 @@ export component AppWindow inherits Window {
                                 color: Theme.text;
                                 font-size: 28px;
                                 font-weight: 600;
+                            }
+
+                            Card {
+                                SectionTitle {
+                                    text: "Compte MagicPlus";
+                                }
+                                Text {
+                                    text: root.account-relay;
+                                    color: Theme.subtle;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+
+                                // Clé de secours : affichée une seule fois.
+                                if root.account-recovery != "": Rectangle {
+                                    border-radius: 8px;
+                                    background: Theme.warning.with-alpha(0.12);
+                                    border-width: 1px;
+                                    border-color: Theme.warning;
+                                    preferred-height: recovery-col.preferred-height;
+                                    recovery-col := VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "Votre clé de secours — notez-la et gardez-la en lieu sûr. Elle ne sera plus affichée.";
+                                            color: Theme.text;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: root.account-recovery;
+                                            color: Theme.text;
+                                            font-size: 18px;
+                                            font-family: "Consolas";
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            text: "Sans elle ni votre mot de passe, votre compte et son historique chiffré sont perdus : personne (pas même le serveur) ne peut les ouvrir.";
+                                            color: Theme.subtle;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 8px;
+                                            Button {
+                                                text: "Copier";
+                                                clicked => {
+                                                    root.account-copy-recovery();
+                                                }
+                                            }
+                                            Button {
+                                                text: "Je l'ai notée";
+                                                primary: true;
+                                                clicked => {
+                                                    root.account-recovery = "";
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !root.account-available: Text {
+                                    text: "Les comptes ont besoin du relais sur Internet, qui n'est pas encore configuré.";
+                                    color: Theme.subtle;
+                                    wrap: word-wrap;
+                                }
+
+                                // Connecté.
+                                if root.account-available && root.account-logged: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Connecté en tant que « " + root.account-name + " »";
+                                        color: Theme.text;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: "Appareils du compte : " + root.account-devices;
+                                        color: Theme.subtle;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit {
+                                            input-type: password;
+                                            text <=> root.account-new-pass;
+                                            placeholder-text: "Mot de passe (nouveau ou actuel)";
+                                            horizontal-stretch: 1;
+                                            enabled: !root.account-busy;
+                                        }
+                                        Button {
+                                            text: "Changer le mot de passe";
+                                            enabled: !root.account-busy && root.account-new-pass != "";
+                                            clicked => {
+                                                root.account-change-password();
+                                            }
+                                        }
+                                        Button {
+                                            text: "Nouvelle clé de secours";
+                                            enabled: !root.account-busy && root.account-new-pass != "";
+                                            clicked => {
+                                                root.account-new-recovery();
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Button {
+                                            text: "Déconnecter cet appareil";
+                                            enabled: !root.account-busy;
+                                            clicked => {
+                                                root.account-logout();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Pas connecté : se connecter ou créer.
+                                if root.account-available && !root.account-logged && root.account-mode == 0: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Un compte relie vos appareils et vos amis par Internet, chiffré de bout en bout : le serveur ne voit jamais votre mot de passe ni vos messages.";
+                                        color: Theme.subtle;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit {
+                                            text <=> root.account-user;
+                                            placeholder-text: "Pseudo (lettres minuscules, chiffres, _ .)";
+                                            horizontal-stretch: 1;
+                                            enabled: !root.account-busy;
+                                        }
+                                        LineEdit {
+                                            input-type: password;
+                                            text <=> root.account-pass;
+                                            placeholder-text: "Mot de passe (8 caractères au moins)";
+                                            horizontal-stretch: 1;
+                                            enabled: !root.account-busy;
+                                            accepted => {
+                                                root.account-login();
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Button {
+                                            text: "Se connecter";
+                                            primary: true;
+                                            enabled: !root.account-busy && root.account-user != "" && root.account-pass != "";
+                                            clicked => {
+                                                root.account-login();
+                                            }
+                                        }
+                                        Button {
+                                            text: "Créer un compte";
+                                            enabled: !root.account-busy && root.account-user != "" && root.account-pass != "";
+                                            clicked => {
+                                                root.account-create();
+                                            }
+                                        }
+                                        Button {
+                                            text: "Mot de passe oublié ?";
+                                            enabled: !root.account-busy;
+                                            clicked => {
+                                                root.account-mode = 1;
+                                                root.account-error = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Mot de passe oublié : clé de secours.
+                                if root.account-available && !root.account-logged && root.account-mode == 1: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Saisissez votre pseudo, votre clé de secours et un nouveau mot de passe. Une nouvelle clé de secours vous sera donnée.";
+                                        color: Theme.subtle;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    LineEdit {
+                                        text <=> root.account-user;
+                                        placeholder-text: "Pseudo";
+                                        enabled: !root.account-busy;
+                                    }
+                                    LineEdit {
+                                        text <=> root.account-recovery-input;
+                                        placeholder-text: "Clé de secours (XXXX-XXXX-…)";
+                                        enabled: !root.account-busy;
+                                    }
+                                    LineEdit {
+                                        input-type: password;
+                                        text <=> root.account-new-pass;
+                                        placeholder-text: "Nouveau mot de passe";
+                                        enabled: !root.account-busy;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Button {
+                                            text: "Retrouver mon compte";
+                                            primary: true;
+                                            enabled: !root.account-busy && root.account-user != "" && root.account-recovery-input != "" && root.account-new-pass != "";
+                                            clicked => {
+                                                root.account-recover();
+                                            }
+                                        }
+                                        Button {
+                                            text: "Retour";
+                                            enabled: !root.account-busy;
+                                            clicked => {
+                                                root.account-mode = 0;
+                                                root.account-error = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.account-busy: Text {
+                                    text: "Un instant…";
+                                    color: Theme.subtle;
+                                }
+                                if root.account-error != "": Text {
+                                    text: root.account-error;
+                                    color: Theme.danger;
+                                    wrap: word-wrap;
+                                }
                             }
 
                             Card {

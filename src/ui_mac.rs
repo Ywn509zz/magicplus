@@ -16,6 +16,8 @@ mod canvas_page;
 mod menus;
 #[path = "ui_mac_gif.rs"]
 mod gif_page;
+#[path = "ui_mac_account.rs"]
+mod account_page;
 #[path = "ui_mac_system.rs"]
 mod system;
 
@@ -333,6 +335,8 @@ struct Ivars {
     popover: RefCell<Option<Retained<objc2_app_kit::NSPopover>>>,
     popover_actions: RefCell<Vec<menus::Action>>,
     gif: RefCell<gif_page::GifUi>,
+    /// Texte de la carte « Compte MagicPlus » (mis à jour par le minuteur).
+    account_label: OnceCell<Retained<NSTextField>>,
     /// Fenêtre principale (cachée au lieu d'être fermée : MagicPlus reste joignable).
     main_window: OnceCell<Retained<NSWindow>>,
     /// Barre des menus, notifications, anti-« App Nap ».
@@ -352,6 +356,7 @@ define_class!(
             self.refresh_if_needed();
             self.chat_tick();
             self.gif_tick();
+            self.account_tick();
             self.system_tick();
         }
 
@@ -886,6 +891,36 @@ define_class!(
         #[unsafe(method(notifTest:))]
         fn notif_test(&self, _sender: &AnyObject) {
             self.engine().test_notice();
+        }
+
+        #[unsafe(method(accountLogin:))]
+        fn account_login_action(&self, _sender: &AnyObject) {
+            self.account_login();
+        }
+
+        #[unsafe(method(accountCreate:))]
+        fn account_create_action(&self, _sender: &AnyObject) {
+            self.account_create();
+        }
+
+        #[unsafe(method(accountRecover:))]
+        fn account_recover_action(&self, _sender: &AnyObject) {
+            self.account_recover();
+        }
+
+        #[unsafe(method(accountChangePassword:))]
+        fn account_change_password_action(&self, _sender: &AnyObject) {
+            self.account_change_password();
+        }
+
+        #[unsafe(method(accountNewRecovery:))]
+        fn account_new_recovery_action(&self, _sender: &AnyObject) {
+            self.account_new_recovery();
+        }
+
+        #[unsafe(method(accountLogout:))]
+        fn account_logout_action(&self, _sender: &AnyObject) {
+            self.account_logout();
         }
 
         #[unsafe(method(themeChanged:))]
@@ -1848,6 +1883,7 @@ fn build_window(controller: &Controller, mtm: MainThreadMarker) -> Retained<NSWi
     page_title(&content, "Paramètres", None, mtm);
 
     // Mon profil : aperçu à gauche, réglages à droite.
+    account_page::account_card(&content, controller, mtm);
     let profile_card_box = card_in(&content, Some("Mon profil"), mtm);
     profile_card_box.addArrangedSubview(&secondary(
         "Comme sur Discord : vos contacts (appareils associés et membres de vos groupes) voient votre photo, votre bannière et votre présentation.",
