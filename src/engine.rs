@@ -423,6 +423,9 @@ pub(crate) struct Inner {
     pub friends: Mutex<crate::friends::FriendStore>,
     /// Connexion au relais sur Internet.
     pub relay: Mutex<crate::relay::RelayState>,
+    /// Compte de cet appareil (clés du coffre) et appareils du compte.
+    pub account: Mutex<Option<crate::account::AccountKeys>>,
+    pub account_devices: Mutex<Vec<crate::account::AccountDevice>>,
     /// Notifications pas encore affichées par l'interface.
     pub notices: Mutex<Vec<Notice>>,
     /// État de la liaison Bluetooth, pour la page Appareils (vide : pas de Bluetooth).
@@ -452,6 +455,7 @@ pub struct Engine {
 impl Engine {
     pub fn start(cfg: Config) -> Result<Engine> {
         let store = Store::new(cfg.data_dir.clone()).context("dossier de données inaccessible")?;
+        let account: Option<crate::account::AccountKeys> = store.load("compte.json");
 
         let identity = match store.load::<StoredIdentity>("identity.json") {
             Some(identity) => identity,
@@ -518,6 +522,8 @@ impl Engine {
                 friends: Mutex::new(friends),
                 notices: Mutex::default(),
                 relay: Mutex::default(),
+                account: Mutex::new(account),
+                account_devices: Mutex::default(),
                 bluetooth_status: Mutex::default(),
                 test_cut_done: AtomicBool::new(false),
                 chat: Mutex::new(chat),

@@ -90,3 +90,52 @@ fn messages_go_through_the_relay_when_devices_cannot_see_each_other() {
     a.shutdown();
     b.shutdown();
 }
+
+fn device_with_relay(label: &str, relay: SocketAddr) -> Engine {
+    let dir = temp_dir(label);
+    let engine = Engine::start(config(&dir, None, Some(relay)).0).unwrap();
+    engine.set_device_name(label).unwrap();
+    engine
+}
+
+#[test]
+fn accounts_work_across_devices_with_password_and_recovery_key() {
+    let relay = magicplus_relais::spawn_local(&temp_dir("serveur-comptes")).unwrap();
+    let pc = device_with_relay("PC de Léa", relay);
+    let mac = device_with_relay("Mac de Léa", relay);
+    let portable = device_with_relay("Portable de Léa", relay);
+
+    // Création sur le PC : clé de secours de 32 caractères.
+    assert!(pc.create_account("Léa", "motdepasse123").is_err(), "pseudo avec accent refusé");
+    assert!(pc.create_account("lea", "court").is_err(), "mot de passe trop court");
+    let recovery = pc.create_account("Lea", "motdepasse123").unwrap();
+    assert_eq!(recovery.replace('-', "").len(), 32);
+    assert_eq!(pc.account().unwrap().username, "lea");
+    assert!(mac.create_account("lea", "autremotdepasse").is_err(), "pseudo déjà pris");
+
+    // Connexion sur le Mac : mauvais mot de passe refusé, bon accepté ; il rejoint la liste signée.
+    assert!(mac.login_account("lea", "pas le bon").is_err());
+    mac.login_account("lea", "motdepasse123").unwrap();
+    let devices = mac.account().unwrap().devices;
+    assert_eq!(devices, ["PC de Léa", "Mac de Léa"]);
+
+    // Changement de mot de passe depuis le Mac : l'ancien ne marche plus.
+    mac.change_password("nouveau-mot-de-passe").unwrap();
+    assert!(portable.login_account("lea", "motdepasse123").is_err());
+
+    // Oubli : la clé de secours (tapée en minuscules, sans tirets) ouvre le compte sur le
+    // portable, avec un nouveau mot de passe et une nouvelle clé de secours.
+    let new_recovery = portable.recover_account("lea", &recovery.to_lowercase().replace('-', ""), "encore-un-autre").unwrap();
+    assert_ne!(new_recovery, recovery);
+    assert_eq!(portable.account().unwrap().devices.len(), 3);
+
+    // Le portable se déconnecte : il quitte la liste. L'ancienne clé de secours ne sert plus.
+    portable.logout_account(false).unwrap();
+    assert!(portable.account().is_none());
+    assert!(portable.recover_account("lea", &recovery, "nimporte-quoi").is_err());
+    portable.login_account("lea", "encore-un-autre").unwrap();
+
+    for engine in [pc, mac, portable] {
+        engine.shutdown();
+    }
+}

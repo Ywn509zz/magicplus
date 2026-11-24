@@ -102,6 +102,11 @@ impl Store {
         serde_json::from_slice(&raw).ok()
     }
 
+    /// Supprime un fichier de données (s'il existe).
+    pub fn remove(&self, name: &str) {
+        let _ = fs::remove_file(self.dir.join(name));
+    }
+
     /// Écriture atomique (fichier temporaire puis renommage), lisible par l'utilisateur seul.
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
         let path = self.dir.join(name);

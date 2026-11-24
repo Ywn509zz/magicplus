@@ -47,9 +47,9 @@ pub(crate) struct RelayState {
 
 // ------------------------------------------------------------------ HTTP (curl, comme les mises à jour)
 
-struct Response {
-    status: u16,
-    body: Vec<u8>,
+pub(crate) struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
 fn local(url: &str) -> bool {
@@ -207,6 +207,7 @@ impl Inner {
         let request = serde_json::json!({
             "deviceId": device_id,
             "publicKey": crypto::public_to_b64(&self.secret.public_key()),
+            "challenge": B64.encode(&challenge),
             "nonce": B64.encode(nonce),
             "proof": B64.encode(proof),
         });
@@ -222,7 +223,7 @@ impl Inner {
     }
 
     /// Requête avec session ; une session refusée (relais redémarré) est rouverte une fois.
-    fn relay_call(&self, url: &str, method: &str, path: &str, body: Option<(&[u8], &str)>, max_seconds: u64) -> Result<Response> {
+    pub(crate) fn relay_call(&self, url: &str, method: &str, path: &str, body: Option<(&[u8], &str)>, max_seconds: u64) -> Result<Response> {
         for attempt in 0..2 {
             let token = self.relay_session(url)?;
             let response = http(method, &format!("{url}{path}"), Some(&token), body, max_seconds)?;

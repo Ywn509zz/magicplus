@@ -12,6 +12,8 @@
 //!   requête à 100 Mo), lisibles seulement par leur auteur et les appareils qu'il désigne
 //!   (90 jours au plus).
 
+pub mod accounts;
+
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -119,10 +121,14 @@ pub struct Relay {
     db: Mutex<Connection>,
     blobs: PathBuf,
     secret: SecretKey,
-    challenges: Mutex<HashMap<String, ([u8; 32], Instant)>>,
+    /// Défis en cours (en base64) → appareil et échéance (plusieurs par appareil : ses fils
+    /// peuvent ouvrir une session en même temps).
+    challenges: Mutex<HashMap<String, (String, Instant)>>,
     sessions: Mutex<HashMap<String, (String, Instant)>>,
     /// Réveil des relevés en attente, par appareil.
     waiters: Mutex<HashMap<String, Arc<Notify>>>,
+    /// Essais de connexion ratés récents, par compte.
+    failures: Mutex<HashMap<String, Vec<Instant>>>,
 }
 
 impl Relay {
@@ -161,6 +167,7 @@ impl Relay {
                  blob TEXT NOT NULL REFERENCES blobs (id) ON DELETE CASCADE, device TEXT NOT NULL,
                  PRIMARY KEY (blob, device));",
         )?;
+        db.execute_batch(accounts::SCHEMA)?;
         Ok(Arc::new(Self {
             db: Mutex::new(db),
             blobs: dir.join("blobs"),
@@ -168,6 +175,7 @@ impl Relay {
             challenges: Mutex::default(),
             sessions: Mutex::default(),
             waiters: Mutex::default(),
+            failures: Mutex::default(),
         }))
     }
 
@@ -238,6 +246,13 @@ pub fn router(relay: Arc<Relay>) -> Router {
         )
         .route("/v1/blobs/{id}/complete", post(complete_blob))
         .route("/v1/blobs/{id}", get(download_blob))
+        .route("/v1/accounts", post(accounts::create))
+        .route("/v1/accounts/{name}", get(accounts::lookup))
+        .route("/v1/accounts/{name}/salt", get(accounts::salt))
+        .route("/v1/accounts/{name}/login", post(accounts::login))
+        .route("/v1/accounts/{name}/recover", post(accounts::recover))
+        .route("/v1/accounts/{name}/devices", put(accounts::update_devices))
+        .route("/v1/accounts/{name}/credentials", put(accounts::update_credentials))
         .layer(DefaultBodyLimit::max(MAX_BATCH.min(8) * MAX_MESSAGE_BYTES * 4 / 3 + 64 * 1024))
         .with_state(relay)
 }
@@ -284,8 +299,9 @@ async fn challenge(State(relay): State<Arc<Relay>>, Json(request): Json<Challeng
     if challenges.len() > 100_000 {
         return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "trop de demandes"));
     }
-    challenges.insert(request.device_id, (bytes, Instant::now() + CHALLENGE));
-    Ok(Json(serde_json::json!({ "challenge": B64.encode(bytes) })))
+    let encoded = B64.encode(bytes);
+    challenges.insert(encoded.clone(), (request.device_id, Instant::now() + CHALLENGE));
+    Ok(Json(serde_json::json!({ "challenge": encoded })))
 }
 
 #[derive(Deserialize)]
@@ -293,6 +309,8 @@ async fn challenge(State(relay): State<Arc<Relay>>, Json(request): Json<Challeng
 struct SessionRequest {
     device_id: String,
     public_key: String,
+    /// Le défi reçu (base64).
+    challenge: String,
     /// `crypto_box(clé secrète de l'appareil → clé du relais)` de `défi ‖ identifiant`.
     nonce: String,
     proof: String,
@@ -309,13 +327,14 @@ pub fn proof_plaintext(challenge: &[u8], device_id: &str) -> Vec<u8> {
 async fn session(State(relay): State<Arc<Relay>>, Json(request): Json<SessionRequest>) -> ApiResult<Json<serde_json::Value>> {
     let refused = || ApiError::new(StatusCode::UNAUTHORIZED, "preuve refusée");
     let public = decode_key(&request.public_key).ok_or_else(|| ApiError::bad("clé publique invalide"))?;
-    let (expected, _) = relay
+    relay
         .challenges
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .remove(&request.device_id)
-        .filter(|(_, until)| *until > Instant::now())
+        .remove(&request.challenge)
+        .filter(|(device, until)| *device == request.device_id && *until > Instant::now())
         .ok_or_else(refused)?;
+    let expected = B64.decode(&request.challenge).map_err(|_| refused())?;
     let nonce: [u8; 24] = B64.decode(&request.nonce).ok().and_then(|n| n.try_into().ok()).ok_or_else(refused)?;
     let proof = B64.decode(&request.proof).map_err(|_| refused())?;
     let plain = SalsaBox::new(&public, &relay.secret).decrypt(Nonce::from_slice(&nonce), proof.as_slice()).map_err(|_| refused())?;
