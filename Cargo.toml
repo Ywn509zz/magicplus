@@ -82,3 +82,5 @@ strip = true
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Relais MagicPlus en mémoire (tests de l'envoi par Internet).
+magicplus-relais = { path = "relais" }

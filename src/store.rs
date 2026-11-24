@@ -51,6 +51,8 @@ pub struct Settings {
     /// booléen : il est encore accepté (activées ou non).
     #[serde(deserialize_with = "crate::presence::prefs_or_bool")]
     pub notifications: crate::presence::NotificationPrefs,
+    /// Passer par le relais sur Internet quand un appareil n'est pas joignable directement.
+    pub relay_enabled: bool,
     /// Clé d'API GIPHY (recherche de GIF ; https://developers.giphy.com/dashboard/).
     pub giphy_key: Option<String>,
     /// Adresses (IP ou nom, port facultatif) des appareils à contacter directement.
@@ -73,6 +75,7 @@ impl Default for Settings {
             presence: crate::presence::Presence::Online,
             auto_idle_minutes: 10,
             notifications: crate::presence::NotificationPrefs::default(),
+            relay_enabled: true,
             manual_addresses: Vec::new(),
             auto_update: true,
             aliases: std::collections::BTreeMap::new(),

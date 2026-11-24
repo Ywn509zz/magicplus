@@ -107,6 +107,12 @@ pub enum Message {
         conversation: String,
         lamport: u64,
     },
+    /// Par le relais (pas de réponse directe possible) : nos événements ont été appliqués
+    /// jusqu'à `applied` chez l'expéditeur de cet accusé.
+    ChatAck {
+        conversation: String,
+        applied: u64,
+    },
     /// Profil de l'expéditeur ; ses images (photo puis bannière) suivent l'en-tête.
     Profile {
         profile: ProfileInfo,

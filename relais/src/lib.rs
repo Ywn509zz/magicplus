@@ -601,3 +601,19 @@ pub fn prove(device_secret: &SecretKey, relay_key: &PublicKey, challenge: &[u8],
         .expect("chiffrement");
     (B64.encode(nonce), B64.encode(sealed))
 }
+
+/// Tests (de l'app aussi) : relais en mémoire dans `dir`, sur un port libre de cette machine.
+pub fn spawn_local(dir: &FsPath) -> anyhow::Result<std::net::SocketAddr> {
+    let relay = Relay::open(dir)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
+        runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).expect("écoute");
+            let _ = axum::serve(listener, router(relay)).await;
+        });
+    });
+    Ok(address)
+}

@@ -15,6 +15,7 @@ pub mod highlight;
 pub mod markdown;
 mod link;
 mod net;
+mod relay;
 pub mod presence;
 pub mod profile;
 pub mod protocol;
