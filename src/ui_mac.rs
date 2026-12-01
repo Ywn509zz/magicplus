@@ -20,6 +20,14 @@ mod gif_page;
 mod account_page;
 #[path = "ui_mac_system.rs"]
 mod system;
+#[path = "ui_mac_viewer.rs"]
+mod viewer;
+#[path = "ui_mac_mentions.rs"]
+mod mentions_ui;
+#[path = "ui_mac_targets.rs"]
+mod targets;
+#[path = "ui_mac_media.rs"]
+mod media;
 
 use crate::shared::{hotkey_labels, platform_label, reveal, setup_hotkeys};
 use chat_page::{ChatUi, ChatWidgets, CHAT_PAGE};
@@ -334,6 +342,14 @@ struct Ivars {
     /// Menu stylisé ouvert et les actions de ses boutons.
     popover: RefCell<Option<Retained<objc2_app_kit::NSPopover>>>,
     popover_actions: RefCell<Vec<menus::Action>>,
+    /// Image en grand.
+    viewer: RefCell<Option<viewer::Viewer>>,
+    /// Mention en cours de frappe (suggestions affichées).
+    mention: RefCell<Option<mentions_ui::PendingMention>>,
+    /// Recadrage d'une photo ou d'une bannière en cours.
+    crop_editor: RefCell<Option<profile_page::CropEditor>>,
+    /// Profil en grand ouvert.
+    full_profile: RefCell<Option<profile_page::FullProfile>>,
     gif: RefCell<gif_page::GifUi>,
     /// Texte de la carte « Compte MagicPlus » (mis à jour par le minuteur).
     account_label: OnceCell<Retained<NSTextField>>,
@@ -497,6 +513,57 @@ define_class!(
             if let Some(id) = self.close_profile_popover() {
                 self.chat_with(&id);
             }
+        }
+
+        #[unsafe(method(viewerOpen:))]
+        fn viewer_open(&self, _sender: &AnyObject) {
+            self.viewer_action(0);
+        }
+
+        #[unsafe(method(viewerReveal:))]
+        fn viewer_reveal(&self, _sender: &AnyObject) {
+            self.viewer_action(1);
+        }
+
+        #[unsafe(method(viewerClose:))]
+        fn viewer_close(&self, _sender: &AnyObject) {
+            self.viewer_action(2);
+        }
+
+        #[unsafe(method(peerProfile:))]
+        fn peer_profile_action(&self, sender: &NSButton) {
+            let id = self.ivars().peer_ids.borrow().get(sender.tag().max(0) as usize).cloned();
+            if let Some(id) = id {
+                self.show_full_profile(&id);
+            }
+        }
+
+        #[unsafe(method(showWhatsNew:))]
+        fn show_whats_new_action(&self, _sender: &AnyObject) {
+            let notes = self.engine().current_release_notes();
+            self.show_release_notes("Nouveautés de MagicPlus", &notes);
+        }
+
+        #[unsafe(method(whatsNewAtLaunch:))]
+        fn whats_new_at_launch(&self, _timer: &NSTimer) {
+            self.maybe_show_whats_new();
+        }
+
+        #[unsafe(method(profileFull:))]
+        fn profile_full_action(&self, _sender: &AnyObject) {
+            if let Some(id) = self.close_profile_popover() {
+                self.show_full_profile(&id);
+            }
+        }
+
+        #[unsafe(method(fullProfileAction:))]
+        fn full_profile_action_selector(&self, sender: &NSButton) {
+            self.full_profile_action(sender.tag());
+        }
+
+        #[unsafe(method(cropChanged:))]
+        fn crop_changed_action(&self, _sender: &AnyObject) {
+            self.crop_changed();
         }
 
         #[unsafe(method(profileEdit:))]
@@ -740,8 +807,9 @@ define_class!(
 
         #[unsafe(method(sendClipboard:))]
         fn send_clipboard(&self, _sender: &NSButton) {
+            let Some(only) = self.choose_targets("le presse-papiers") else { return };
             let engine = self.engine().clone();
-            thread::spawn(move || engine.send_clipboard(false));
+            thread::spawn(move || engine.send_clipboard_to(false, only));
         }
 
         #[unsafe(method(pasteReceived:))]
@@ -771,7 +839,10 @@ define_class!(
         #[unsafe(method(chooseFiles:))]
         fn choose_files(&self, _sender: &NSButton) {
             if let Some(paths) = rfd::FileDialog::new().set_title("Choisir les fichiers à envoyer").pick_files() {
-                self.engine().send_files(paths);
+                let what = if paths.len() == 1 { "ce fichier".to_string() } else { format!("ces {} fichiers", paths.len()) };
+                if let Some(only) = self.choose_targets(&what) {
+                    self.engine().send_files_to(paths, only.as_deref());
+                }
             }
             self.refresh_if_needed();
         }
@@ -1433,6 +1504,9 @@ impl Controller {
             };
             action.setTag(index as isize);
             if peer.trusted && !peer.key_changed {
+                let profile = button("Profil", sel!(peerProfile:), self, mtm);
+                profile.setTag(index as isize);
+                row.addView_inGravity(&profile, NSStackViewGravity::Trailing);
                 let alias = button("Surnom…", sel!(peerAlias:), self, mtm);
                 alias.setTag(index as isize);
                 alias.setToolTip(Some(&ns("Donner un surnom à cet appareil (visible seulement ici)")));
@@ -1693,7 +1767,7 @@ fn build_window(controller: &Controller, mtm: MainThreadMarker) -> Retained<NSWi
     };
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&ns("MagicPlus"));
-    window.setContentMinSize(NSSize::new(820.0, 560.0));
+    window.setContentMinSize(NSSize::new(660.0, 460.0));
     let root = window.contentView().expect("vue de contenu");
 
     // ---- barre latérale
@@ -2071,6 +2145,7 @@ fn build_window(controller: &Controller, mtm: MainThreadMarker) -> Retained<NSWi
     update_row.addArrangedSubview(&update_action);
     update_row.addArrangedSubview(&update_check);
     update_row.addArrangedSubview(&update_page);
+    update_row.addArrangedSubview(&button("Voir les nouveautés", sel!(showWhatsNew:), controller, mtm));
     update_card.addArrangedSubview(&update_row);
 
     let look_card = card_in(&content, Some("Apparence"), mtm);
@@ -2335,6 +2410,22 @@ pub fn run(engine: Engine) {
     }
     controller.refresh(true);
     let _ = engine.take_dirty();
+    // Développement : une image en grand (chemin) pour les captures.
+    if let Some(path) = std::env::var_os("MAGICPLUS_START_IMAGE") {
+        controller.view_image(std::path::Path::new(&path));
+    }
+    // Développement : profil en grand (`moi`, ou nom d'un appareil) pour les captures.
+    if let Ok(name) = std::env::var("MAGICPLUS_START_PROFILE") {
+        let snapshot = engine.snapshot();
+        let id = if name == "moi" {
+            Some(snapshot.identity.id.clone())
+        } else {
+            snapshot.peers.iter().find(|p| p.name == name).map(|p| p.id.clone())
+        };
+        if let Some(id) = id {
+            controller.show_full_profile(&id);
+        }
+    }
 
     let _hotkeys = setup_hotkeys(&engine);
     // L'interface relit l'état du moteur toutes les 150 ms, et seulement s'il a changé.
@@ -2354,6 +2445,16 @@ pub fn run(engine: Engine) {
         window.makeKeyAndOrderFront(None);
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+        // Après une mise à jour : les nouveautés, une fois la fenêtre affichée.
+        let _ = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                0.6,
+                as_target(&controller),
+                sel!(whatsNewAtLaunch:),
+                None,
+                false,
+            )
+        };
     }
     app.run();
 }

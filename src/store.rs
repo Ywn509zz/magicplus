@@ -61,6 +61,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Surnoms donnés aux autres appareils, visibles seulement ici (id → surnom).
     pub aliases: std::collections::BTreeMap<String, String>,
+    /// Version lancée la dernière fois (pour montrer les nouveautés après une mise à jour).
+    pub last_version: String,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             manual_addresses: Vec::new(),
             auto_update: true,
             aliases: std::collections::BTreeMap::new(),
+            last_version: String::new(),
         }
     }
 }

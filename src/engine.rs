@@ -29,6 +29,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Durée d'affichage d'un message d'état dans le bandeau du bas.
+pub(crate) const STATUS_SHOWN: Duration = Duration::from_secs(7);
+
 /// Un appareil qui n'a rien annoncé depuis ce délai est « hors ligne ».
 /// Relais de MagicPlus utilisé par défaut (`MAGICPLUS_RELAIS_URL` le remplace, vide : aucun).
 pub const DEFAULT_RELAY_URL: Option<&str> = Some("https://magicplus-gateway01.iptron.xyz");
@@ -402,6 +405,11 @@ pub(crate) struct Inner {
     pub received: Mutex<Vec<ReceivedView>>,
     pub clipboard: Mutex<Option<ClipboardView>>,
     pub status: Mutex<String>,
+    /// Moment du dernier message d'état : le bandeau s'efface ensuite tout seul.
+    pub status_at: Mutex<Instant>,
+    pub status_expired: AtomicBool,
+    /// Premier lancement sur cet appareil (pas de « nouveautés » à montrer).
+    pub fresh_install: bool,
     /// Appareils refusés faute d'association (pour afficher « demande d'association »).
     pub refused: Mutex<HashMap<String, Instant>>,
     /// Résolution des adresses saisies à la main, mise à jour par le fil d'annonces
@@ -466,6 +474,7 @@ impl Engine {
         let account: Option<crate::account::AccountKeys> = store.load("compte.json");
         let account_friends: crate::account_friends::AccountFriendStore = store.load("amis-comptes.json").unwrap_or_default();
 
+        let fresh_install = store.load::<StoredIdentity>("identity.json").is_none();
         let identity = match store.load::<StoredIdentity>("identity.json") {
             Some(identity) => identity,
             None => {
@@ -515,6 +524,9 @@ impl Engine {
                 received: Mutex::default(),
                 clipboard: Mutex::default(),
                 status: Mutex::new("Recherche des appareils du réseau local…".to_string()),
+                status_at: Mutex::new(Instant::now()),
+                status_expired: AtomicBool::new(false),
+                fresh_install,
                 refused: Mutex::default(),
                 manual_resolved: Mutex::default(),
                 other_versions: Mutex::default(),
@@ -570,6 +582,11 @@ impl Engine {
         }
         crate::friends::spawn_friend_scheduler(engine.inner.clone());
         crate::bluetooth::spawn(engine.inner.clone());
+        // Premier lancement, ou rien de nouveau : on retient la version (sinon l'interface montre
+        // les nouveautés puis appelle `dismiss_whats_new`).
+        if engine.whats_new().is_none() {
+            engine.dismiss_whats_new();
+        }
         Ok(engine)
     }
 
@@ -745,7 +762,8 @@ impl Engine {
             transfers: lock(&inner.transfers).clone(),
             received: lock(&inner.received).clone(),
             clipboard: lock(&inner.clipboard).clone(),
-            status: self.status(),
+            // Vide une fois le délai passé : le bandeau disparaît.
+            status: if lock(&inner.status_at).elapsed() < STATUS_SHOWN { self.status() } else { String::new() },
             settings,
             receive_folder,
             chat_unread,
@@ -959,6 +977,27 @@ impl Engine {
     /// Envoie le texte du presse-papiers à tous les appareils associés joignables.
     /// Chaque destinataire confirme ; un refus (appareil qui ne nous a pas associé…) est affiché.
     pub fn send_clipboard(&self, copy_selection: bool) {
+        self.send_clipboard_to(copy_selection, None);
+    }
+
+    /// Appareils associés joignables en ce moment : (identifiant, nom affiché), pour choisir
+    /// où envoyer un fichier ou le presse-papiers.
+    pub fn reachable_devices(&self) -> Vec<(String, String)> {
+        let mut devices: Vec<(String, String)> = self
+            .inner
+            .online_targets()
+            .into_iter()
+            .map(|t| {
+                let name = self.inner.display_name(&t.id).unwrap_or(t.name);
+                (t.id, name)
+            })
+            .collect();
+        devices.sort_by_key(|device| device.1.to_lowercase());
+        devices
+    }
+
+    /// Envoie le presse-papiers aux appareils choisis (`None` : tous ceux qui sont joignables).
+    pub fn send_clipboard_to(&self, copy_selection: bool, only: Option<Vec<String>>) {
         if copy_selection {
             if let Err(error) = copy_selection_to_clipboard() {
                 self.inner.set_status(format!("Copie de la sélection impossible : {error}"));
@@ -973,7 +1012,12 @@ impl Engine {
             self.inner.set_status("Texte trop volumineux pour le presse-papiers partagé (2 Mo maximum)");
             return;
         }
-        let targets = self.inner.online_targets();
+        let targets: Vec<Target> = self
+            .inner
+            .online_targets()
+            .into_iter()
+            .filter(|t| only.as_ref().is_none_or(|ids| ids.contains(&t.id)))
+            .collect();
         if targets.is_empty() {
             self.inner.set_status("Aucun appareil associé n'est joignable");
             return;
@@ -1021,6 +1065,10 @@ impl Engine {
         thread::spawn(move || {
             while !inner.shutdown.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_secs(1));
+                // Bandeau d'information : effacé après quelques secondes.
+                if lock(&inner.status_at).elapsed() >= STATUS_SHOWN && !inner.status_expired.swap(true, Ordering::SeqCst) {
+                    inner.touch();
+                }
                 let trusted = lock(&inner.trusted).clone();
                 let mut changed = false;
                 let mut peers = lock(&inner.peers);
@@ -1104,6 +1152,8 @@ impl Inner {
         let text = text.into();
         eprintln!("[magicplus] {text}");
         *lock(&self.status) = text;
+        *lock(&self.status_at) = Instant::now();
+        self.status_expired.store(false, Ordering::SeqCst);
         self.touch();
     }
 
