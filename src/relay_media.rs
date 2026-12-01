@@ -234,6 +234,13 @@ impl Inner {
         }
         let key: [u8; 32] = B64.decode(&key)?.try_into().map_err(|_| anyhow!("clé invalide"))?;
         let file_name = crate::util::sanitize_file_name(&file_name);
+        // Doit correspondre au message qui annonce la pièce jointe (s'il nous est déjà parvenu).
+        let announced = lock(&self.chat).attachment_info(&link.conversation, &link.attachment);
+        if let Some((name, announced_size)) = announced {
+            if crate::util::sanitize_file_name(&name) != file_name || announced_size != size {
+                bail!("pièce jointe différente de celle annoncée dans la conversation");
+            }
+        }
         if self.chat_media_path(&link, &file_name).exists() {
             return Ok(()); // déjà reçue (en direct, ou par un envoi précédent)
         }

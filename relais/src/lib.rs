@@ -31,7 +31,7 @@ use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -127,8 +127,22 @@ pub struct Relay {
     sessions: Mutex<HashMap<String, (String, Instant)>>,
     /// Réveil des relevés en attente, par appareil.
     waiters: Mutex<HashMap<String, Arc<Notify>>>,
-    /// Essais de connexion ratés récents, par compte.
+    /// Essais de connexion ratés récents, par compte (et par appareil sur ce compte).
     failures: Mutex<HashMap<String, Vec<Instant>>>,
+    /// Fichiers dont un morceau est en cours d'écriture (un seul à la fois par fichier).
+    uploading: Mutex<HashSet<String>>,
+}
+
+/// Réserve l'écriture d'un fichier déposé ; libérée en fin de requête (même interrompue).
+struct UploadGuard<'a> {
+    relay: &'a Relay,
+    id: String,
+}
+
+impl Drop for UploadGuard<'_> {
+    fn drop(&mut self) {
+        self.relay.uploading.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.id);
+    }
 }
 
 impl Relay {
@@ -176,6 +190,7 @@ impl Relay {
             sessions: Mutex::default(),
             waiters: Mutex::default(),
             failures: Mutex::default(),
+            uploading: Mutex::default(),
         }))
     }
 
@@ -546,6 +561,12 @@ async fn upload_part(
     if !valid_blob_id(&id) {
         return Err(ApiError::bad("fichier invalide"));
     }
+    // Deux envois du même morceau en même temps (nouvel essai pendant le premier) ne doivent pas
+    // l'écrire deux fois : le second est refusé et l'appareil réessaie.
+    if !relay.uploading.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone()) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "morceau déjà en cours d'envoi"));
+    }
+    let _guard = UploadGuard { relay: &relay, id: id.clone() };
     let (size, received, next) = {
         let db = relay.db();
         let row: Option<(String, i64, i64, i64, bool)> = db

@@ -487,6 +487,17 @@ impl ChatStore {
         self.member(conversation, &sender.id).is_some_and(|m| m.public_key == sender.public_key)
     }
 
+    /// Nom et taille annoncés pour la pièce jointe `attachment`, si son message est déjà connu.
+    pub(crate) fn attachment_info(&self, conversation: &str, attachment: &str) -> Option<(String, u64)> {
+        self.conversations
+            .get(conversation)?
+            .messages
+            .iter()
+            .flat_map(|m| m.attachments.iter())
+            .find(|a| a.id == attachment)
+            .map(|a| (a.file_name.clone(), a.size))
+    }
+
     fn media_path(&self, conversation: &str, attachment: &str, file_name: &str) -> PathBuf {
         self.dir.join(MEDIA_DIR).join(conversation).join(attachment).join(sanitize_file_name(file_name))
     }

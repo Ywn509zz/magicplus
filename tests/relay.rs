@@ -143,9 +143,9 @@ fn accounts_work_across_devices_with_password_and_recovery_key() {
 #[test]
 fn accounts_become_friends_by_username_and_chat_on_all_devices() {
     let relay = magicplus_relais::spawn_local(&temp_dir("serveur-amis")).unwrap();
-    let lea_pc = device_with_relay("PC de Léa", relay);
-    let lea_mac = device_with_relay("Mac de Léa", relay);
-    let max = device_with_relay("PC de Max", relay);
+    let lea_pc = device_with_relay("PC de Léa (amis)", relay);
+    let lea_mac = device_with_relay("Mac de Léa (amis)", relay);
+    let max = device_with_relay("PC de Max (amis)", relay);
     lea_pc.create_account("lea", "motdepasse-lea").unwrap();
     lea_mac.login_account("lea", "motdepasse-lea").unwrap();
     max.create_account("max", "motdepasse-max").unwrap();

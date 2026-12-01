@@ -27,8 +27,11 @@ use std::{
 
 pub const MAX_VAULT_BYTES: usize = 64 * 1024;
 pub const MAX_DEVICES: usize = 32;
-/// Essais de connexion ratés tolérés par compte sur `FAILURE_WINDOW`.
+/// Essais de connexion ratés tolérés par appareil et par compte sur `FAILURE_WINDOW`.
 const MAX_FAILURES: usize = 10;
+/// Tous appareils confondus : borne les essais en masse sans qu'un inconnu puisse bloquer le
+/// compte avec quelques essais (il lui faudrait en faire autant en continu).
+const MAX_ACCOUNT_FAILURES: usize = 200;
 const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 pub const SCHEMA: &str = "
@@ -139,22 +142,38 @@ impl Relay {
         Ok(())
     }
 
-    /// Trop d'essais ratés récemment pour ce compte ?
-    fn too_many_failures(&self, username: &str) -> bool {
+    /// Trop d'essais ratés récemment, depuis cet appareil ou en tout pour ce compte ?
+    fn too_many_failures(&self, username: &str, device: &str) -> bool {
         let mut failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
-        let list = failures.entry(username.to_string()).or_default();
-        list.retain(|at| at.elapsed() < FAILURE_WINDOW);
-        list.len() >= MAX_FAILURES
+        failures.retain(|_, list| {
+            list.retain(|at| at.elapsed() < FAILURE_WINDOW);
+            !list.is_empty()
+        });
+        let count = |key: &str| failures.get(key).map_or(0, Vec::len);
+        count(&failure_key(username, device)) >= MAX_FAILURES || count(username) >= MAX_ACCOUNT_FAILURES
     }
 
-    fn note_failure(&self, username: &str) {
-        self.failures.lock().unwrap_or_else(|p| p.into_inner()).entry(username.to_string()).or_default().push(Instant::now());
+    fn note_failure(&self, username: &str, device: &str) {
+        let mut failures = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+        failures.entry(username.to_string()).or_default().push(Instant::now());
+        failures.entry(failure_key(username, device)).or_default().push(Instant::now());
+    }
+
+    /// Oublie les essais ratés du compte (identifiants changés).
+    fn forget_failures(&self, username: &str) {
+        let prefix = failure_key(username, "");
+        self.failures.lock().unwrap_or_else(|p| p.into_inner()).retain(|key, _| key != username && !key.starts_with(&prefix));
     }
 
     /// Le compte dont fait partie l'appareil de la session.
     fn account_of(&self, device: &str) -> ApiResult<Option<String>> {
         Ok(self.db().query_row("SELECT username FROM account_devices WHERE device = ?1", params![device], |row| row.get(0)).optional()?)
     }
+}
+
+/// Clé des essais ratés d'un appareil sur un compte (les pseudos n'ont pas de saut de ligne).
+fn failure_key(username: &str, device: &str) -> String {
+    format!("{username}\n{device}")
 }
 
 // ------------------------------------------------------------------ routes
@@ -256,8 +275,8 @@ pub struct Secret {
 
 /// Connexion (clé de connexion) ou secours (clé de secours) : renvoie le coffre correspondant.
 async fn open(relay: Arc<Relay>, headers: HeaderMap, username: String, request: Secret, recovery: bool) -> ApiResult<Json<serde_json::Value>> {
-    relay.device(&headers)?;
-    if relay.too_many_failures(&username) {
+    let device = relay.device(&headers)?;
+    if relay.too_many_failures(&username, &device) {
         return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "trop d'essais : réessayez dans un quart d'heure"));
     }
     let row: Option<AccountRow> = relay
@@ -271,7 +290,7 @@ async fn open(relay: Arc<Relay>, headers: HeaderMap, username: String, request: 
         .optional()?;
     let refused = || ApiError::new(StatusCode::UNAUTHORIZED, "pseudo ou mot de passe incorrect");
     let Some((auth_hash, recovery_hash, account_key, sign_key, vault, recovery_vault, doc, sig, version)) = row else {
-        relay.note_failure(&username);
+        relay.note_failure(&username, &device);
         return Err(refused());
     };
     let ok = if recovery {
@@ -280,7 +299,7 @@ async fn open(relay: Arc<Relay>, headers: HeaderMap, username: String, request: 
         same(&hash("magicplus-auth", &key32(&request.auth_key, "clé de connexion")?), &auth_hash)
     };
     if !ok {
-        relay.note_failure(&username);
+        relay.note_failure(&username, &device);
         return Err(refused());
     }
     let opened = Opened {
@@ -373,7 +392,7 @@ pub async fn update_credentials(
         )?;
     }
     drop(db);
-    relay.failures.lock().unwrap_or_else(|p| p.into_inner()).remove(&username);
+    relay.forget_failures(&username);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

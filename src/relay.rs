@@ -387,6 +387,9 @@ impl Inner {
 pub(crate) fn spawn_relay_listener(inner: Arc<Inner>) {
     thread::spawn(move || {
         let mut failures: u32 = 0;
+        // Listes d'appareils des comptes (le nôtre, nos amis) : relues au démarrage puis toutes
+        // les 10 minutes, pour associer les appareils ajoutés ailleurs.
+        let mut devices_checked: Option<Instant> = None;
         while !inner.shutdown.load(Ordering::SeqCst) {
             let Some(url) = inner.relay_url() else {
                 inner.set_relay_status(false, String::new());
@@ -403,6 +406,13 @@ pub(crate) fn spawn_relay_listener(inner: Arc<Inner>) {
                     failures = 0;
                     inner.set_relay_status(true, String::new());
                     crate::relay_media::run_blob_downloads(&inner, &url);
+                    let due = devices_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(600));
+                    if due && lock(&inner.account).is_some() {
+                        devices_checked = Some(Instant::now());
+                        if let Err(error) = inner.refresh_account_devices() {
+                            eprintln!("[comptes] listes d'appareils non relues : {error}");
+                        }
+                    }
                 }
                 Err(error) => {
                     failures += 1;

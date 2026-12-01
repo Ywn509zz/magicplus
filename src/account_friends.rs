@@ -98,6 +98,40 @@ impl Inner {
         }
     }
 
+    /// Relit dans l'annuaire la liste d'appareils de notre compte et de nos amis : associe les
+    /// nouveaux appareils (ajoutés depuis un autre appareil) et garde les listes à jour.
+    pub(crate) fn refresh_account_devices(&self) -> Result<()> {
+        self.refresh_my_account_devices()?;
+        let friends: Vec<String> = lock(&self.account_friends).friends.iter().map(|f| f.username.clone()).collect();
+        for username in friends {
+            let found = match self.lookup_account(&username) {
+                Ok(found) => found,
+                Err(error) => {
+                    eprintln!("[comptes] appareils de « {username} » non relus : {error}");
+                    continue;
+                }
+            };
+            self.trust_account_devices(&username, &found.devices);
+            let mut store = lock(&self.account_friends);
+            if let Some(known) = store.friends.iter_mut().find(|f| f.username == username) {
+                if known.devices != found.devices {
+                    known.devices = found.devices;
+                    self.save_account_friends(&store);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Relit la liste d'appareils de notre compte et associe ceux qu'on ne connaît pas encore.
+    pub(crate) fn refresh_my_account_devices(&self) -> Result<()> {
+        let keys = lock(&self.account).clone().ok_or_else(|| anyhow!("pas de compte"))?;
+        let found = self.lookup_account(&keys.username)?;
+        self.trust_account_devices(&keys.username, &found.devices);
+        *lock(&self.account_devices) = found.devices;
+        Ok(())
+    }
+
     /// Envoie un message de compte à tous les appareils d'un compte.
     fn send_to_account(&self, devices: &[AccountDevice], message: Message) -> Result<()> {
         let items = devices
@@ -296,11 +330,7 @@ impl Engine {
 
     /// Associe entre eux les appareils de notre compte (après connexion d'un nouvel appareil).
     pub fn trust_my_account_devices(&self) -> Result<()> {
-        let keys = lock(&self.inner.account).clone().ok_or_else(|| anyhow!("pas de compte"))?;
-        let found = self.inner.lookup_account(&keys.username)?;
-        self.inner.trust_account_devices(&keys.username, &found.devices);
-        *lock(&self.inner.account_devices) = found.devices;
-        Ok(())
+        self.inner.refresh_my_account_devices()
     }
 
     /// Conversation avec l'ami `username` : tous ses appareils et les autres appareils de notre
@@ -316,7 +346,18 @@ impl Engine {
         members.extend(lock(&self.inner.account_devices).iter().filter(|d| d.id != me).map(|d| d.id.clone()));
         members.sort();
         members.dedup();
-        let conversation = self.create_group(username, &members)?;
+        // L'ami l'a peut-être déjà créée (elle nous est parvenue) : on la reprend plutôt que d'en
+        // ouvrir une deuxième. Groupe ouvert, avec un appareil de l'ami, sans personne d'autre.
+        let existing = self.conversations().into_iter().find(|c| {
+            c.kind == crate::chat::ConversationKind::Group
+                && !c.closed
+                && c.members.iter().any(|m| friend.devices.iter().any(|d| d.id == m.id))
+                && c.members.iter().all(|m| m.me || m.id == me || members.contains(&m.id))
+        });
+        let conversation = match existing {
+            Some(found) => found.id,
+            None => self.create_group(username, &members)?,
+        };
         let mut store = lock(&self.inner.account_friends);
         if let Some(known) = store.friends.iter_mut().find(|f| f.username == username) {
             known.conversation = Some(conversation.clone());
