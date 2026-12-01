@@ -28,7 +28,7 @@ use std::{
 };
 
 /// Dépôt GitHub des versions publiées.
-pub const DEFAULT_REPOSITORY: &str = "Ywn509zz/magicplus";
+pub const DEFAULT_REPOSITORY: &str = "magicplus-app/magicplus";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const UPDATE_DIR: &str = "mise-a-jour";

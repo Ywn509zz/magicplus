@@ -7,7 +7,7 @@ serveur, pas de compte, pas d'Internet. Application 100 % Rust.
 - **macOS** : interface **AppKit native** (vrais contrôles macOS, écrits en Rust avec `objc2`).
 - **Windows** (et Linux) : interface **Slint** au style Fluent (Windows 11).
 - Les deux interfaces utilisent **le même moteur** : un Mac et un PC se parlent normalement.
-- Code et versions publiées : <https://github.com/Ywn509zz/magicplus>. Les apps installées y
+- Code et versions publiées : <https://github.com/magicplus-app/magicplus>. Les apps installées y
   cherchent seules leurs mises à jour (usage d'Internet désactivable). La recherche de GIF (GIPHY,
   avec une clé d'API à fournir) est l'autre usage d'Internet, seulement quand on l'ouvre.
 
@@ -39,7 +39,7 @@ Prérequis communs : [Rust](https://rustup.rs) (stable, testé avec 1.98).
 ### Windows
 
 Le plus simple : télécharger `MagicPlus-windows-x64.exe` dans la dernière version publiée
-(<https://github.com/Ywn509zz/magicplus/releases/latest>) et le lancer ; il se met ensuite à jour
+(<https://github.com/magicplus-app/magicplus/releases/latest>) et le lancer ; il se met ensuite à jour
 tout seul. Pour compiler soi-même :
 
 1. Installer **Rust** : <https://rustup.rs> (accepter la chaîne d'outils `stable-x86_64-pc-windows-msvc`).
@@ -503,7 +503,7 @@ Comme sur Discord : photo de profil (fixe ou GIF animé), bannière (image ou co
   via `MAGICPLUS_UNIVERSAL=1 packaging/macos/build-app.sh`, macOS 11 minimum) et `SHA256SUMS.txt`.
   `verification.yml` lance clippy (Windows, macOS) et les tests (macOS) à chaque envoi sur `main`.
 - **Chercher** : au démarrage (après 15 s) puis toutes les 6 h si `Settings::auto_update` (vrai par
-  défaut), ou par « Rechercher maintenant » : `https://api.github.com/repos/Ywn509zz/magicplus/releases/latest`
+  défaut), ou par « Rechercher maintenant » : `https://api.github.com/repos/magicplus-app/magicplus/releases/latest`
   (60 requêtes/heure permises sans compte : largement assez). Sans Internet : échec silencieux.
 - **Télécharger** : le fichier de la plateforme dans `mise-a-jour/` (dossier de données), puis
   vérification de la taille et du SHA-256 annoncés dans `SHA256SUMS.txt`. Tout passe par `curl`

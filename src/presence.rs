@@ -6,11 +6,18 @@
 //! s'annonce « hors ligne » : les autres nous voient hors ligne, mais les messages passent.
 
 use crate::{
-    engine::{lock, Engine},
+    engine::{lock, Engine, Inner},
     store::Settings,
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Once,
+    },
+    thread,
+    time::Duration,
+};
 
 /// Présence choisie (réglage) ou annoncée par un autre appareil.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -129,9 +136,31 @@ pub fn mentions(text: &str, names: &[String]) -> bool {
 
 // ------------------------------------------------------------------ inactivité du système
 
+/// Dernière inactivité mesurée, en millisecondes (`u64::MAX` : inconnue).
+static IDLE_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Intervalle entre deux mesures (l'inactivité se compte en minutes).
+const IDLE_REFRESH: Duration = Duration::from_secs(5);
+
 /// Temps écoulé depuis la dernière action au clavier ou à la souris (tout le système).
-#[cfg(target_os = "windows")]
+///
+/// Mesuré toutes les 5 s par un fil à part : la question au système peut tarder (sur macOS,
+/// écran verrouillé ou session sans affichage, plusieurs dizaines de secondes), et ni
+/// l'interface ni le réseau ne doivent l'attendre. `None` tant qu'on ne sait pas.
 pub fn system_idle() -> Option<Duration> {
+    static WATCHER: Once = Once::new();
+    WATCHER.call_once(|| {
+        let _ = thread::Builder::new().name("inactivité".into()).spawn(|| loop {
+            let ms = query_idle().map_or(u64::MAX, |idle| u64::try_from(idle.as_millis()).unwrap_or(u64::MAX - 1));
+            IDLE_MS.store(ms, Ordering::Relaxed);
+            thread::sleep(IDLE_REFRESH);
+        });
+    });
+    let ms = IDLE_MS.load(Ordering::Relaxed);
+    (ms != u64::MAX).then(|| Duration::from_millis(ms))
+}
+
+#[cfg(target_os = "windows")]
+fn query_idle() -> Option<Duration> {
     #[repr(C)]
     struct LastInputInfo {
         size: u32,
@@ -154,7 +183,7 @@ pub fn system_idle() -> Option<Duration> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn system_idle() -> Option<Duration> {
+fn query_idle() -> Option<Duration> {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
@@ -166,7 +195,7 @@ pub fn system_idle() -> Option<Duration> {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub fn system_idle() -> Option<Duration> {
+fn query_idle() -> Option<Duration> {
     None
 }
 
@@ -183,10 +212,17 @@ pub fn effective(settings: &Settings, idle: Option<Duration>) -> Presence {
     }
 }
 
+impl Inner {
+    /// Présence effective (choix et inactivité).
+    pub(crate) fn presence(&self) -> Presence {
+        effective(&lock(&self.settings), system_idle())
+    }
+}
+
 impl Engine {
     /// Présence effective (choix et inactivité).
     pub fn presence(&self) -> Presence {
-        effective(&lock(&self.inner.settings), system_idle())
+        self.inner.presence()
     }
 
     pub fn set_presence(&self, presence: Presence) -> anyhow::Result<()> {

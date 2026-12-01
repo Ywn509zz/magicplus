@@ -16,7 +16,7 @@ qui l'héberge (le tunnel est une connexion sortante).
 Il faut Docker et Docker Compose (Linux x86 ou ARM, Windows ou Mac avec Docker Desktop).
 
 ```sh
-git clone https://github.com/Ywn509zz/magicplus
+git clone https://github.com/magicplus-app/magicplus
 cd magicplus/relais
 cp .env.example .env      # puis y coller le jeton du tunnel : TUNNEL_TOKEN=…
 docker compose up -d --build

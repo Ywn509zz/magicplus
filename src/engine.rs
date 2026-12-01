@@ -1196,6 +1196,7 @@ impl Inner {
     }
 
     pub(crate) fn hello(&self, reply: bool) -> Hello {
+        let presence = self.presence().announced();
         let identity = self.identity.read().unwrap_or_else(|p| p.into_inner());
         Hello {
             protocol: PROTOCOL.to_string(),
@@ -1210,7 +1211,7 @@ impl Inner {
             discovery_port: self.cfg.discovery_port,
             reply,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            presence: crate::presence::effective(&lock(&self.settings), crate::presence::system_idle()).announced(),
+            presence,
         }
     }
 
