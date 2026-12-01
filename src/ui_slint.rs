@@ -203,6 +203,61 @@ fn refresh_my_profile(ui: &AppWindow, engine: &Engine, first: bool) {
     }
 }
 
+/// Carte « Compte » : état du compte et du relais.
+fn refresh_account(ui: &AppWindow, engine: &Engine) {
+    let (url, connected, error) = engine.relay_status();
+    let relay = match (&url, connected) {
+        (None, _) => "Relais : non configuré".to_string(),
+        (Some(url), true) => format!("Relais : connecté ({})", url.trim_start_matches("https://")),
+        (Some(_), false) if error.is_empty() => "Relais : connexion…".to_string(),
+        (Some(_), false) => format!("Relais injoignable : {error}"),
+    };
+    ui.set_account_relay(relay.into());
+    ui.set_account_available(url.is_some());
+    match engine.account() {
+        Some(account) => {
+            ui.set_account_logged(true);
+            ui.set_account_name(account.username.into());
+            ui.set_account_devices(if account.devices.is_empty() { "cet appareil".to_string() } else { account.devices.join(", ") }.into());
+        }
+        None => ui.set_account_logged(false),
+    }
+    let friends: Vec<AccountFriendItem> = engine
+        .account_friends()
+        .into_iter()
+        .map(|f| AccountFriendItem { username: f.username.into(), devices: f.devices.join(", ").into(), state: f.state.into() })
+        .collect();
+    ui.set_account_friends(ModelRc::new(VecModel::from(friends)));
+}
+
+/// Opération du compte (réseau et Argon2 : hors du fil de l'interface). `Ok(Some(clé))` : clé de
+/// secours à afficher.
+fn account_action(ui: &AppWindow, engine: &Engine, action: impl FnOnce(&Engine) -> anyhow::Result<Option<String>> + Send + 'static) {
+    ui.set_account_busy(true);
+    ui.set_account_error("".into());
+    let engine = engine.clone();
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let result = action(&engine);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_account_busy(false);
+            match result {
+                Ok(recovery) => {
+                    ui.set_account_pass("".into());
+                    ui.set_account_new_pass("".into());
+                    ui.set_account_recovery_input("".into());
+                    ui.set_account_mode(0);
+                    if let Some(recovery) = recovery {
+                        ui.set_account_recovery(recovery.into());
+                    }
+                }
+                Err(error) => ui.set_account_error(error.to_string().into()),
+            }
+            refresh_account(&ui, &engine);
+        });
+    });
+}
+
 /// Minutes d'inactivité proposées (index du choix dans les paramètres).
 const AUTO_IDLE_CHOICES: [u32; 5] = [0, 5, 10, 15, 30];
 
@@ -797,6 +852,108 @@ pub fn run(engine: Engine) -> Result<(), Box<dyn std::error::Error>> {
         ui.on_notif_test(move || engine.test_notice());
     }
 
+    // ---- compte MagicPlus
+    refresh_account(&ui, &engine);
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_create(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let (user, pass) = (ui.get_account_user().to_string(), ui.get_account_pass().to_string());
+            account_action(&ui, &engine, move |engine| engine.create_account(&user, &pass).map(Some));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_login(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let (user, pass) = (ui.get_account_user().to_string(), ui.get_account_pass().to_string());
+            account_action(&ui, &engine, move |engine| engine.login_account(&user, &pass).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_recover(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let user = ui.get_account_user().to_string();
+            let (key, pass) = (ui.get_account_recovery_input().to_string(), ui.get_account_new_pass().to_string());
+            account_action(&ui, &engine, move |engine| engine.recover_account(&user, &key, &pass).map(Some));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_change_password(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let pass = ui.get_account_new_pass().to_string();
+            account_action(&ui, &engine, move |engine| engine.change_password(&pass).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_new_recovery(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let pass = ui.get_account_new_pass().to_string();
+            account_action(&ui, &engine, move |engine| engine.new_recovery(&pass).map(Some));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_logout(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            account_action(&ui, &engine, |engine| engine.logout_account(false).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_add_friend(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let name = ui.get_account_friend_input().to_string();
+            ui.set_account_friend_input("".into());
+            account_action(&ui, &engine, move |engine| engine.add_account_friend(&name).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_answer_friend(move |name, accept| {
+            let Some(ui) = weak.upgrade() else { return };
+            let name = name.to_string();
+            account_action(&ui, &engine, move |engine| engine.answer_account_friend(&name, accept).map(|_| None));
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        let chat = chat.clone();
+        ui.on_account_chat(move |name| {
+            let Some(ui) = weak.upgrade() else { return };
+            match engine.open_account_chat(&name) {
+                Ok(conversation) => {
+                    ui.set_page(chat::CHAT_PAGE);
+                    chat.open_conversation(&conversation);
+                }
+                Err(error) => ui.set_account_error(error.to_string().into()),
+            }
+        });
+    }
+    {
+        let engine = engine.clone();
+        let weak = ui.as_weak();
+        ui.on_account_copy_recovery(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            match engine.write_local_clipboard(&ui.get_account_recovery()) {
+                Ok(()) => engine.set_status("Clé de secours copiée : collez-la dans un endroit sûr"),
+                Err(error) => engine.set_status(error.to_string()),
+            }
+        });
+    }
+
     // ---- raccourcis globaux (doivent être enregistrés depuis le fil principal)
     let hotkeys = setup_hotkeys(&engine);
 
@@ -886,6 +1043,7 @@ pub fn run(engine: Engine) -> Result<(), Box<dyn std::error::Error>> {
             }
             if engine.take_dirty() {
                 if let Some(ui) = weak.upgrade() {
+                    refresh_account(&ui, &engine);
                     let started = std::time::Instant::now();
                     refresh(&ui, &engine.snapshot(), false);
                     if debug_refresh {

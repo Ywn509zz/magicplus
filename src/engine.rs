@@ -33,6 +33,8 @@ use std::{
 pub(crate) const STATUS_SHOWN: Duration = Duration::from_secs(7);
 
 /// Un appareil qui n'a rien annoncé depuis ce délai est « hors ligne ».
+/// Relais de MagicPlus utilisé par défaut (`MAGICPLUS_RELAIS_URL` le remplace, vide : aucun).
+pub const DEFAULT_RELAY_URL: Option<&str> = Some("https://magicplus-gateway01.iptron.xyz");
 pub(crate) const ONLINE_WINDOW: Duration = Duration::from_secs(8);
 /// Un appareil non associé silencieux depuis ce délai disparaît de la liste.
 const FORGET_AFTER: Duration = Duration::from_secs(60);
@@ -58,6 +60,8 @@ pub struct Config {
     pub update_repository: Option<String>,
     /// Liaison Bluetooth avec les ordinateurs appairés (jamais dans les tests).
     pub bluetooth: bool,
+    /// Relais sur Internet (`https://…`) pour les appareils qui ne se voient pas ; `None` : aucun.
+    pub relay_url: Option<String>,
 }
 
 impl Config {
@@ -71,6 +75,7 @@ impl Config {
             fail_after_chunks: None,
             update_repository: None,
             bluetooth: false,
+            relay_url: None,
         }
     }
 
@@ -97,6 +102,11 @@ impl Config {
         }
         // `MAGICPLUS_NO_BLUETOOTH=1` : pas de Bluetooth (copie de développement).
         config.bluetooth = std::env::var_os("MAGICPLUS_NO_BLUETOOTH").is_none();
+        // Relais : `MAGICPLUS_RELAIS_URL` (vide : aucun), sinon celui de MagicPlus.
+        config.relay_url = match std::env::var("MAGICPLUS_RELAIS_URL") {
+            Ok(url) => Some(url).filter(|url| !url.trim().is_empty()),
+            Err(_) => DEFAULT_RELAY_URL.map(str::to_string),
+        };
         config
     }
 }
@@ -419,6 +429,19 @@ pub(crate) struct Inner {
     pub firewall: Mutex<crate::firewall::FirewallState>,
     /// Demandes d'ami entre membres d'un même groupe.
     pub friends: Mutex<crate::friends::FriendStore>,
+    /// Connexion au relais sur Internet.
+    pub relay: Mutex<crate::relay::RelayState>,
+    /// Compte de cet appareil (clés du coffre) et appareils du compte.
+    pub account: Mutex<Option<crate::account::AccountKeys>>,
+    pub account_devices: Mutex<Vec<crate::account::AccountDevice>>,
+    /// Pièces jointes par le relais : un dépôt à la fois, fichiers déjà déposés,
+    /// téléchargements à faire et en cours.
+    pub blob_upload: Mutex<()>,
+    pub relay_blobs: Mutex<crate::relay_media::RelayBlobs>,
+    pub blob_downloads: Mutex<Vec<crate::relay_media::BlobDownload>>,
+    pub blob_fetching: Mutex<std::collections::HashSet<String>>,
+    /// Amis entre comptes et demandes en cours.
+    pub account_friends: Mutex<crate::account_friends::AccountFriendStore>,
     /// Notifications pas encore affichées par l'interface.
     pub notices: Mutex<Vec<Notice>>,
     /// État de la liaison Bluetooth, pour la page Appareils (vide : pas de Bluetooth).
@@ -448,6 +471,8 @@ pub struct Engine {
 impl Engine {
     pub fn start(cfg: Config) -> Result<Engine> {
         let store = Store::new(cfg.data_dir.clone()).context("dossier de données inaccessible")?;
+        let account: Option<crate::account::AccountKeys> = store.load("compte.json");
+        let account_friends: crate::account_friends::AccountFriendStore = store.load("amis-comptes.json").unwrap_or_default();
 
         let fresh_install = store.load::<StoredIdentity>("identity.json").is_none();
         let identity = match store.load::<StoredIdentity>("identity.json") {
@@ -517,6 +542,14 @@ impl Engine {
                 }),
                 friends: Mutex::new(friends),
                 notices: Mutex::default(),
+                relay: Mutex::default(),
+                account: Mutex::new(account),
+                account_devices: Mutex::default(),
+                account_friends: Mutex::new(account_friends),
+                blob_upload: Mutex::new(()),
+                relay_blobs: Mutex::default(),
+                blob_downloads: Mutex::default(),
+                blob_fetching: Mutex::default(),
                 bluetooth_status: Mutex::default(),
                 test_cut_done: AtomicBool::new(false),
                 chat: Mutex::new(chat),
@@ -530,6 +563,7 @@ impl Engine {
         engine.spawn_housekeeping();
         crate::transfer::spawn_scheduler(engine.inner.clone());
         crate::chat::spawn_chat_scheduler(engine.inner.clone());
+        crate::relay::spawn_relay_listener(engine.inner.clone());
         crate::profile::spawn_profile_scheduler(engine.inner.clone());
         crate::canvas::spawn_canvas_scheduler(engine.inner.clone());
         engine.spawn_update_checker();
@@ -1361,12 +1395,7 @@ impl Inner {
 
     /// Message applicatif : `u32 taille de l'en-tête` + en-tête JSON + octets bruts.
     pub(crate) fn write_message(&self, channel: &mut Channel, message: &Message, body: &[u8]) -> Result<()> {
-        let header = serde_json::to_vec(message)?;
-        let mut plain = Vec::with_capacity(4 + header.len() + body.len());
-        plain.extend_from_slice(&(header.len() as u32).to_be_bytes());
-        plain.extend_from_slice(&header);
-        plain.extend_from_slice(body);
-        channel.send(&plain)
+        channel.send(&crate::relay::frame(message, body)?)
     }
 
     /// Ouvre un canal chiffré (Noise) vers un appareil associé.
@@ -1413,7 +1442,7 @@ impl Inner {
     // ---------------------------------------------------------------- réception
 
     /// L'appareil associé dont la clé publique a été prouvée par la poignée de main.
-    fn trusted_by_key(&self, key: &[u8; 32]) -> Option<TrustedPeer> {
+    pub(crate) fn trusted_by_key(&self, key: &[u8; 32]) -> Option<TrustedPeer> {
         lock(&self.trusted)
             .values()
             .find(|peer| crypto::public_from_b64(&peer.public_key).is_ok_and(|public| public.as_bytes() == key))
@@ -1495,7 +1524,7 @@ impl Inner {
         channel.get_ref().close_after_reply();
     }
 
-    fn handle_message(&self, sender: &SenderInfo, plain: &[u8], started: &mut Vec<String>) -> Result<Reply> {
+    pub(crate) fn handle_message(&self, sender: &SenderInfo, plain: &[u8], started: &mut Vec<String>) -> Result<Reply> {
         if plain.len() < 4 {
             bail!("message invalide");
         }
@@ -1578,6 +1607,22 @@ impl Inner {
             }
             Message::ChatRead { conversation, lamport } => {
                 self.receive_chat_read(sender, &conversation, lamport)?;
+                Ok(Reply::None)
+            }
+            Message::ChatBlob { conversation, attachment, file_name, blob, key, size, digest } => {
+                self.receive_chat_blob(sender, conversation, attachment, file_name, blob, key, size, digest)?;
+                Ok(Reply::None)
+            }
+            Message::AccountFriendShare { username, sign_key, devices } => {
+                self.receive_account_share(sender, &username, &sign_key, &devices)?;
+                Ok(Reply::None)
+            }
+            Message::AccountFriendRequest { .. } | Message::AccountFriendAnswer { .. } => {
+                self.receive_account_message(&sender.id, &sender.public_key, message)?;
+                Ok(Reply::None)
+            }
+            Message::ChatAck { conversation, applied } => {
+                self.receive_chat_ack(sender, &conversation, applied);
                 Ok(Reply::None)
             }
             Message::Profile { profile } => {

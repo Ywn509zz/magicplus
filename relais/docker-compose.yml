@@ -1,0 +1,30 @@
+# Relais MagicPlus et son tunnel Cloudflare (aucun port ouvert sur la machine) :
+#
+#   cp .env.example .env      # puis y coller le jeton du tunnel (TUNNEL_TOKEN=…)
+#   docker compose up -d --build
+#
+# Les données (messages et médias chiffrés, base, clé du relais) sont dans le volume
+# `magicplus-relais-data`. Le tunnel envoie https://magicplus-gateway01.iptron.xyz vers
+# http://localhost:8787 : cloudflared partage le réseau du relais pour que « localhost » le joigne.
+services:
+  relais:
+    build: .
+    image: magicplus-relais:local
+    restart: unless-stopped
+    volumes:
+      - magicplus-relais-data:/data
+    # Pas de port publié : seul cloudflared (même réseau) y accède.
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.7
+    restart: unless-stopped
+    # HTTP/2 (TCP 443) : passe aussi les réseaux qui bloquent QUIC (UDP 7844).
+    command: tunnel --no-autoupdate --protocol http2 run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:?collez le jeton du tunnel dans .env}
+    network_mode: "service:relais"
+    depends_on:
+      - relais
+
+volumes:
+  magicplus-relais-data:

@@ -247,6 +247,8 @@ pub(crate) struct ChatStore {
     typing_sent: HashMap<String, Instant>,
     syncing: HashSet<(String, String)>,
     retry: HashMap<(String, String), (Instant, u32)>,
+    /// Déposé au relais pour (conversation, membre) : jusqu'à quel numéro, et quand.
+    relayed: HashMap<(String, String), (u64, Instant)>,
 }
 
 /// Expéditeur d'une connexion entrante, prouvé par sa clé.
@@ -327,6 +329,7 @@ impl ChatStore {
             typing_sent: HashMap::new(),
             syncing: HashSet::new(),
             retry: HashMap::new(),
+            relayed: HashMap::new(),
         }
     }
 
@@ -434,8 +437,13 @@ impl ChatStore {
         self.bump();
     }
 
+    /// Membres d'une conversation (nous compris).
+    pub(crate) fn members_of(&self, conversation: &str) -> Vec<MemberInfo> {
+        self.conversations.get(conversation).map(|c| c.meta.members.clone()).unwrap_or_default()
+    }
+
     /// Le membre `id` de cette conversation, s'il existe.
-    fn member(&self, conversation: &str, id: &str) -> Option<MemberInfo> {
+    pub(crate) fn member(&self, conversation: &str, id: &str) -> Option<MemberInfo> {
         self.conversations.get(conversation)?.meta.members.iter().find(|m| m.id == id).cloned()
     }
 
@@ -477,6 +485,17 @@ impl ChatStore {
 
     pub(crate) fn is_member(&self, conversation: &str, sender: &SenderInfo) -> bool {
         self.member(conversation, &sender.id).is_some_and(|m| m.public_key == sender.public_key)
+    }
+
+    /// Nom et taille annoncés pour la pièce jointe `attachment`, si son message est déjà connu.
+    pub(crate) fn attachment_info(&self, conversation: &str, attachment: &str) -> Option<(String, u64)> {
+        self.conversations
+            .get(conversation)?
+            .messages
+            .iter()
+            .flat_map(|m| m.attachments.iter())
+            .find(|a| a.id == attachment)
+            .map(|a| (a.file_name.clone(), a.size))
     }
 
     fn media_path(&self, conversation: &str, attachment: &str, file_name: &str) -> PathBuf {
@@ -932,6 +951,99 @@ impl Inner {
         Ok(())
     }
 
+    /// Accusé de réception reçu par le relais : nos événements sont appliqués jusqu'à `applied`.
+    pub(crate) fn receive_chat_ack(&self, sender: &SenderInfo, conversation_id: &str, applied: u64) {
+        let mut chat = lock(&self.chat);
+        if !chat.is_member(conversation_id, sender) {
+            return;
+        }
+        if let Some(conversation) = chat.conversations.get_mut(conversation_id) {
+            let acked = conversation.meta.acked.entry(sender.id.clone()).or_insert(0);
+            if applied > *acked {
+                *acked = applied;
+                chat.save();
+                chat.bump();
+            }
+        }
+        chat.relayed.remove(&(conversation_id.to_string(), sender.id.clone()));
+    }
+
+    /// Dépose au relais les événements que `member` n'a pas confirmés (pas encore déposés, ou
+    /// déposés depuis trop longtemps sans accusé), et notre accusé de lecture.
+    fn relay_member(&self, conversation: &str, member: &str) -> Result<()> {
+        let (items, sent_to, read) = {
+            let chat = lock(&self.chat);
+            let state = chat.conversations.get(conversation).ok_or_else(|| anyhow!("conversation inconnue"))?;
+            let info = state.meta.members.iter().find(|m| m.id == member).ok_or_else(|| anyhow!("membre inconnu"))?;
+            // Une clé autre que celle vérifiée à l'association : rien.
+            if lock(&self.trusted).get(member).is_some_and(|trusted| trusted.public_key != info.public_key) {
+                bail!("clé changée");
+            }
+            let acked = state.meta.acked.get(member).copied().unwrap_or(0);
+            let from = match chat.relayed.get(&(conversation.to_string(), member.to_string())) {
+                Some((upto, at)) if at.elapsed() < crate::relay::RESEND_AFTER => (*upto).max(acked),
+                _ => acked,
+            };
+            let group = (state.meta.kind == ConversationKind::Group).then(|| GroupInfo {
+                name: state.meta.name.clone(),
+                creator: state.meta.creator.clone(),
+                members: state.meta.members.clone(),
+            });
+            let me = &chat.me;
+            let mine: Vec<ChatEvent> =
+                state.events.iter().filter(|stored| &stored.author == me && stored.event.seq > from).map(|stored| stored.event.clone()).collect();
+            let mut items = Vec::new();
+            let mut batch: Vec<ChatEvent> = Vec::new();
+            let mut size = 0;
+            for event in mine {
+                let length = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(0);
+                if !batch.is_empty() && (size + length > BATCH_BYTES || batch.len() >= BATCH_EVENTS) {
+                    items.push(std::mem::take(&mut batch));
+                    size = 0;
+                }
+                size += length;
+                batch.push(event);
+            }
+            if !batch.is_empty() {
+                items.push(batch);
+            }
+            let sent_to = items.last().and_then(|b| b.last()).map(|e| e.seq);
+            let read_sent = state.meta.read_sent.get(member).copied().unwrap_or(0);
+            let read = (state.meta.my_read > read_sent).then_some(state.meta.my_read);
+            let outgoing: Vec<crate::relay::Outgoing> = items
+                .into_iter()
+                .map(|events| crate::relay::Outgoing {
+                    to: member.to_string(),
+                    to_key: info.public_key.clone(),
+                    message: Message::ChatEvents { conversation: conversation.to_string(), events, group: group.clone() },
+                    body: Vec::new(),
+                })
+                .chain(read.map(|lamport| crate::relay::Outgoing {
+                    to: member.to_string(),
+                    to_key: info.public_key.clone(),
+                    message: Message::ChatRead { conversation: conversation.to_string(), lamport },
+                    body: Vec::new(),
+                }))
+                .collect();
+            (outgoing, sent_to, read)
+        };
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.relay_send(items)?;
+        let mut chat = lock(&self.chat);
+        if let Some(upto) = sent_to {
+            chat.relayed.insert((conversation.to_string(), member.to_string()), (upto, Instant::now()));
+        }
+        if let Some(lamport) = read {
+            if let Some(state) = chat.conversations.get_mut(conversation) {
+                state.meta.read_sent.insert(member.to_string(), lamport);
+            }
+            chat.save();
+        }
+        Ok(())
+    }
+
     pub(crate) fn receive_chat_read(&self, sender: &SenderInfo, conversation_id: &str, lamport: u64) -> Result<()> {
         let mut chat = lock(&self.chat);
         if !chat.is_member(conversation_id, sender) {
@@ -1123,7 +1235,12 @@ pub(crate) fn spawn_chat_scheduler(inner: Arc<Inner>) {
                         let key = (state.meta.id.clone(), member.id.clone());
                         let acked = state.meta.acked.get(&member.id).copied().unwrap_or(0);
                         let read_sent = state.meta.read_sent.get(&member.id).copied().unwrap_or(0);
-                        let pending = acked < my_last || state.meta.my_read > read_sent;
+                        // Déjà déposé au relais récemment (et rien de nouveau) : on attend l'accusé.
+                        let relayed = chat
+                            .relayed
+                            .get(&key)
+                            .is_some_and(|(upto, at)| *upto >= my_last && at.elapsed() < crate::relay::RESEND_AFTER);
+                        let pending = (acked < my_last && !relayed) || state.meta.my_read > read_sent;
                         let waiting = chat.retry.get(&key).is_some_and(|(next, _)| *next > now);
                         if pending && !waiting && !chat.syncing.contains(&key) {
                             work.push(key);
@@ -1134,13 +1251,15 @@ pub(crate) fn spawn_chat_scheduler(inner: Arc<Inner>) {
             };
 
             for (conversation, member) in work {
-                if inner.chat_target(&conversation, &member).is_none() {
+                // Pas joignable directement : par le relais, s'il y en a un.
+                let direct = inner.chat_target(&conversation, &member).is_some();
+                if !direct && inner.relay_url().is_none() {
                     continue;
                 }
                 lock(&inner.chat).syncing.insert((conversation.clone(), member.clone()));
                 let worker = inner.clone();
                 thread::spawn(move || {
-                    let result = worker.sync_member(&conversation, &member);
+                    let result = if direct { worker.sync_member(&conversation, &member) } else { worker.relay_member(&conversation, &member) };
                     let mut chat = lock(&worker.chat);
                     let key = (conversation, member);
                     chat.syncing.remove(&key);

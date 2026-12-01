@@ -1,5 +1,7 @@
 //! Cœur de MagicPlus : réseau local, chiffrement, presse-papiers et transferts de fichiers.
 
+pub mod account;
+mod account_friends;
 pub mod animation;
 pub mod autostart;
 mod bluetooth;
@@ -17,6 +19,8 @@ pub mod markdown;
 pub mod mentions;
 mod link;
 mod net;
+mod relay;
+mod relay_media;
 pub mod presence;
 pub mod profile;
 pub mod protocol;
@@ -32,6 +36,8 @@ pub use chat::{
 };
 pub use protocol::AttachmentKind;
 pub use canvas::{CanvasVersionView, CanvasView};
+pub use account::AccountView;
+pub use account_friends::AccountFriendView;
 pub use emoji::{CustomEmojiView, EmojiPrefs};
 pub use giphy::GifResult;
 pub use presence::{GroupNotifications, NotificationPrefs, Presence};

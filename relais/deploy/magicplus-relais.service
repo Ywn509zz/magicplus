@@ -1,0 +1,34 @@
+# Relais MagicPlus (service systemd). Écoute en local : Cloudflare Tunnel le relie à Internet.
+[Unit]
+Description=Relais MagicPlus (messages et médias chiffrés de bout en bout)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=magicplus
+Group=magicplus
+Environment=MAGICPLUS_RELAIS_DATA=/srv/magicplus/data
+Environment=MAGICPLUS_RELAIS_BIND=127.0.0.1:8787
+ExecStart=/usr/local/bin/magicplus-relais
+Restart=on-failure
+RestartSec=3
+
+# Bac à sable : le service ne voit que son dossier de données.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/srv/magicplus
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

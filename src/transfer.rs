@@ -177,13 +177,15 @@ pub(crate) fn spawn_scheduler(inner: Arc<Inner>) {
                 if lock(&inner.retries).get(&job.id).is_some_and(|retry| retry.next > Instant::now()) {
                     continue;
                 }
-                if inner.job_target(&job).is_none() {
+                // Pièce jointe vers un membre injoignable directement : par le relais, s'il y en a un.
+                let via_relay = inner.job_target(&job).is_none();
+                if via_relay && (job.chat.is_none() || inner.relay_url().is_none()) {
                     inner.mark_waiting(&job);
                     continue;
                 }
                 lock(&inner.active_sends).insert(job.id.clone());
                 let worker = inner.clone();
-                thread::spawn(move || worker.run_job(job.id));
+                thread::spawn(move || worker.run_job(job.id, via_relay));
             }
         }
     });
@@ -478,13 +480,20 @@ impl Inner {
 
     // ---------------------------------------------------------------- envoi
 
-    fn run_job(&self, id: String) {
+    fn run_job(&self, id: String, via_relay: bool) {
         let job = lock(&self.outgoing).iter().find(|job| job.id == id).cloned();
         let Some(mut job) = job else {
             lock(&self.active_sends).remove(&id);
             return;
         };
-        let result = self.attempt(&mut job);
+        let result = match (&job.chat, via_relay) {
+            (Some(link), true) => {
+                self.upsert_transfer(self.view_for(&job, TransferState::Active, 0.0));
+                self.relay_attachment(&job.path, &job.file_name, &job.peer_id, link)
+                    .map_err(|error| JobError::Pause(format!("par Internet : {error}")))
+            }
+            _ => self.attempt(&mut job),
+        };
         lock(&self.active_sends).remove(&id);
         let cancelled = lock(&self.cancelled).remove(&id);
         let still_queued = lock(&self.outgoing).iter().any(|item| item.id == id);

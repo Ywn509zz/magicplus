@@ -51,6 +51,8 @@ pub struct Settings {
     /// booléen : il est encore accepté (activées ou non).
     #[serde(deserialize_with = "crate::presence::prefs_or_bool")]
     pub notifications: crate::presence::NotificationPrefs,
+    /// Passer par le relais sur Internet quand un appareil n'est pas joignable directement.
+    pub relay_enabled: bool,
     /// Clé d'API GIPHY (recherche de GIF ; https://developers.giphy.com/dashboard/).
     pub giphy_key: Option<String>,
     /// Adresses (IP ou nom, port facultatif) des appareils à contacter directement.
@@ -75,6 +77,7 @@ impl Default for Settings {
             presence: crate::presence::Presence::Online,
             auto_idle_minutes: 10,
             notifications: crate::presence::NotificationPrefs::default(),
+            relay_enabled: true,
             manual_addresses: Vec::new(),
             auto_update: true,
             aliases: std::collections::BTreeMap::new(),
@@ -100,6 +103,11 @@ impl Store {
     pub fn load<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
         let raw = fs::read(self.dir.join(name)).ok()?;
         serde_json::from_slice(&raw).ok()
+    }
+
+    /// Supprime un fichier de données (s'il existe).
+    pub fn remove(&self, name: &str) {
+        let _ = fs::remove_file(self.dir.join(name));
     }
 
     /// Écriture atomique (fichier temporaire puis renommage), lisible par l'utilisateur seul.
