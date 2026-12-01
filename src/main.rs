@@ -1,5 +1,8 @@
 // Pas de fenêtre de console sous Windows.
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+// La classe Objective-C du contrôleur Mac (`define_class!`) a beaucoup de méthodes : la macro
+// dépasse la limite de récursion par défaut (128).
+#![recursion_limit = "256"]
 
 mod shared;
 mod themes;
